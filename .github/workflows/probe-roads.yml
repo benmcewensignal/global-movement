@@ -1,0 +1,30 @@
+name: probe-roads
+
+# One-off check of keyless road-traffic sources: which answer, how big, what
+# they look like. Results go to the probe-roads prerelease.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Probe
+        run: python -m movement.roads_probe probe
+      - name: Publish
+        run: |
+          gh release view probe-roads --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create probe-roads --repo "$GITHUB_REPOSITORY" --prerelease --title "Road sources probe" \
+                 --notes "Which keyless road-traffic sources answer from a GitHub runner."
+          for i in 1 2 3; do gh release upload probe-roads probe/roads.json --repo "$GITHUB_REPOSITORY" --clobber && break; sleep 15; done
