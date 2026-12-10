@@ -19,6 +19,7 @@ import zipfile
 
 UA = "global-movement/0.1 (+https://github.com/benmcewensignal/global-movement)"
 CAP = 8 << 20
+SAMPLE = 900
 
 NORWAY_Q = ('{"query":"{ trafficRegistrationPoints(searchQuery: {roadCategoryIds: [E]}) '
             '{ id name location { coordinates { latLon { lat lon } } } } }"}')
@@ -61,6 +62,17 @@ SOURCES = [
 ]
 
 
+NORWAY_VOL = ('{"query":"{ trafficData(trafficRegistrationPointId: \\"52742V2282262\\") { volume { byHour('
+              'from: \\"2026-12-10T00:00:00+00:00\\", to: \\"2026-12-10T23:00:00+00:00\\") { edges { node { from to '
+              'total { volumeNumbers { volume } coverage { percentage } } } } } } } }"}')
+
+SOURCES_2 = [
+    ("fr_dir_qtv_listing", "https://tipi.bison-fute.gouv.fr/bison-fute-ouvert/publicationsDIR/QTV-DIR/", {}, None),
+    ("no_trafikkdata_volume_today", "https://trafikkdata-api.atlas.vegvesen.no/",
+     {"Content-Type": "application/json"}, NORWAY_VOL),
+]
+
+
 def fetch(url: str, headers: dict, body: str | None) -> dict:
     t0 = time.time()
     req = urllib.request.Request(url, data=body.encode() if body else None,
@@ -90,7 +102,7 @@ def fetch(url: str, headers: dict, body: str | None) -> dict:
                 except zipfile.BadZipFile:
                     out["zip_members"] = "bad zip (truncated?)"
             else:
-                out["sample"] = data[:900].decode("utf-8", "replace")
+                out["sample"] = data[:SAMPLE].decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         out["status"] = e.code
         out["error_body"] = e.read(600).decode("utf-8", "replace")
@@ -101,11 +113,25 @@ def fetch(url: str, headers: dict, body: str | None) -> dict:
 
 
 def main() -> int:
+    global SAMPLE
     dest = sys.argv[1] if len(sys.argv) > 1 else "probe"
+    second = len(sys.argv) > 2 and sys.argv[2] == "2"
     os.makedirs(dest, exist_ok=True)
-    results = {name: fetch(url, h, b) for name, url, h, b in SOURCES}
+    if second:
+        SAMPLE = 6000
+        results = {name: fetch(url, h, b) for name, url, h, b in SOURCES_2}
+        listing = results["fr_dir_qtv_listing"].get("sample", "")
+        import re
+        files = [f for f in re.findall(r'href="([^"?/][^"]*)"', listing) if not f.startswith("/")]
+        results["fr_dir_qtv_files"] = files
+        if files:
+            base = "https://tipi.bison-fute.gouv.fr/bison-fute-ouvert/publicationsDIR/QTV-DIR/"
+            SAMPLE = 1500
+            results["fr_dir_qtv_first_file"] = fetch(base + files[0], {}, None)
+    else:
+        results = {name: fetch(url, h, b) for name, url, h, b in SOURCES}
     results["_time_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    with open(os.path.join(dest, "roads.json"), "w") as f:
+    with open(os.path.join(dest, "roads2.json" if second else "roads.json"), "w") as f:
         json.dump(results, f, indent=1, ensure_ascii=False)
     for k, v in results.items():
         if isinstance(v, dict):

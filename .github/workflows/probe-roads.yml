@@ -5,6 +5,11 @@ name: probe-roads
 
 on:
   workflow_dispatch:
+    inputs:
+      set:
+        description: "1 for the full survey, 2 for follow-up checks"
+        required: false
+        default: "1"
 
 permissions:
   contents: write
@@ -21,10 +26,10 @@ jobs:
         with:
           python-version: "3.12"
       - name: Probe
-        run: python -m movement.roads_probe probe
+        run: python -m movement.roads_probe probe "${{ inputs.set || '1' }}"
       - name: Publish
         run: |
           gh release view probe-roads --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
             || gh release create probe-roads --repo "$GITHUB_REPOSITORY" --prerelease --title "Road sources probe" \
                  --notes "Which keyless road-traffic sources answer from a GitHub runner."
-          for i in 1 2 3; do gh release upload probe-roads probe/roads.json --repo "$GITHUB_REPOSITORY" --clobber && break; sleep 15; done
+          for i in 1 2 3; do gh release upload probe-roads probe/*.json --repo "$GITHUB_REPOSITORY" --clobber && break; sleep 15; done
