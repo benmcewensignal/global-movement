@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       set:
-        description: "1 survey, 2 follow-up checks, 3 format samples"
+        description: "1 survey, 2 follow-up checks, 3 format samples, energy"
         required: false
         default: "1"
 
@@ -26,7 +26,9 @@ jobs:
         with:
           python-version: "3.12"
       - name: Probe
-        run: python -m movement.roads_probe probe "${{ inputs.set || '1' }}"
+        run: |
+          if [ "${{ inputs.set }}" = "energy" ]; then python -m movement.energy_probe probe
+          else python -m movement.roads_probe probe "${{ inputs.set || '1' }}"; fi
       - name: Publish
         run: |
           gh release view probe-roads --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
