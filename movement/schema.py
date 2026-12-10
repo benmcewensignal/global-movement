@@ -74,3 +74,31 @@ COVERAGE = pa.schema([
 ])
 
 LARGE_AIR_CATEGORIES = ("A3", "A4", "A5")
+
+# Sea rows come from 30-minute sweeps of last known positions, so there is one
+# row per vessel per sweep rather than per minute (see movement/sea.py).
+TRACKS_SEA_EXT = [
+    pa.field("sog_kn", pa.float32()),  # as delivered; speed_mps is derived from it
+    pa.field("true_heading", pa.float32()),  # heading_deg holds course over ground
+    pa.field("nav_status", pa.int8()),
+    pa.field("ship_type", pa.int16()),  # AIS ship and cargo type code
+    pa.field("ship_class", pa.dictionary(pa.int8(), pa.string())),  # cargo, tanker, passenger...
+    pa.field("vessel_name", pa.dictionary(pa.int32(), pa.string())),
+    pa.field("callsign", pa.dictionary(pa.int32(), pa.string())),
+    pa.field("imo", pa.int64()),
+    pa.field("length_m", pa.float32()),
+    pa.field("draught_m", pa.float32()),
+    pa.field("destination", pa.dictionary(pa.int32(), pa.string())),
+    pa.field("flag", pa.dictionary(pa.int16(), pa.string())),
+    pa.field("feed", pa.dictionary(pa.int16(), pa.string())),  # upstream feed, which sets reuse terms
+]
+
+TRACKS_SEA = pa.schema(TRACKS_BASE + TRACKS_SEA_EXT)
+
+# Sea grid adds per-class sums. large_minutes is cargo plus tanker for sea.
+GRID_SEA = pa.schema(list(GRID) + [
+    pa.field("cargo_minutes", pa.int32()),
+    pa.field("tanker_minutes", pa.int32()),
+    pa.field("passenger_minutes", pa.int32()),
+    pa.field("fishing_minutes", pa.int32()),
+])

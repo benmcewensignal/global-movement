@@ -89,22 +89,23 @@ def rollup(grid: pa.Table, res: int, bucket_min: int) -> pa.Table:
     uniq, inv = np.unique(cells, return_inverse=True)
     parents = np.fromiter((h3i.cell_to_parent(int(c), res) for c in uniq), dtype=np.uint64, count=len(uniq))
     g = grid.set_column(grid.schema.get_field_index("cell"), "cell", pa.array(parents[inv]))
+    keys = {"ts", "bucket_min", "res", "cell", "mode", "entities"}
+    sums = ",\n               ".join(
+        f"sum({f.name})::{'DOUBLE' if pa.types.is_floating(f.type) else 'BIGINT'} AS {f.name}"
+        for f in grid.schema if f.name not in keys
+    )
     sql = f"""
         SELECT time_bucket(INTERVAL '{int(bucket_min)} minutes', ts) AS ts,
                {int(bucket_min)}::SMALLINT AS bucket_min,
                {int(res)}::TINYINT AS res,
                cell, mode,
-               sum(entity_minutes)::INTEGER AS entity_minutes,
-               sum(moving_minutes)::INTEGER AS moving_minutes,
-               sum(large_minutes)::INTEGER AS large_minutes,
-               sum(speed_sum_mps)::DOUBLE AS speed_sum_mps,
-               sum(speed_minutes)::INTEGER AS speed_minutes,
+               {sums},
                NULL::INTEGER AS entities
         FROM g
         GROUP BY ALL
         ORDER BY ts, cell
     """
-    return _query(sql, g=g).cast(GRID)
+    return _query(sql, g=g).select(grid.schema.names).cast(grid.schema)
 
 
 def coverage_from_tracks(tracks: pa.Table, day: dt.date, res: int = COVERAGE_RES) -> pa.Table:

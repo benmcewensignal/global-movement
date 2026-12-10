@@ -1,6 +1,6 @@
 # global-movement
 
-One grid for movement across transport modes. Air is built first; sea, rail
+One grid for movement across transport modes. Air and sea are running; rail
 and roads plug into the same pipeline as further adapters.
 
 ## What runs today: air
@@ -22,6 +22,38 @@ First day processed, 9 December 2026: 72,713 aircraft tracked, 11,160
 airborne at the 20:32 UTC peak, 4,082 at the 06:12 UTC low, network coverage
 over 14% of the Earth's surface. A full day takes about 2.5 minutes on two
 cores.
+
+## What runs today: sea
+
+Every half hour (at :07 and :37) a GitHub Action asks
+[Open Waters AIS](https://openwaters.io/ais/) for every vessel heard in the
+last 30 minutes, tile by 10-degree tile, and saves the sweep to a release
+named `sea-YYYY-MM-DD`. After midnight UTC the day's sweeps are merged:
+
+| Layer | Contents |
+|---|---|
+| `tracks-open` | One row per vessel per sweep: position, speed, course, type, class, name, destination, and the feed it came from. Only feeds whose terms allow republishing positions: BarentsWatch (NLOD 2.0), Digitraffic (CC BY 4.0) and volunteer stations (ODbL 1.0) |
+| `grid` | H3 resolution 4 cells by half hour, from every usable feed: vessel-minutes, under way, cargo, tanker, passenger, fishing, speed |
+| `coverage` | H3 resolution 3 cells where any vessel was heard that day |
+| `web` | Map frames (resolution 2, 30-minute buckets) |
+| `sea-<date>T<HHMM>-*` | The individual sweeps |
+
+Open Waters merges several AIS feeds and labels each record with the feed of
+its latest report, which sets what may be done with it:
+
+- **AISHub** (most of the world's coverage) allows credited displays and
+  derived statistics but not passing on positions. Its vessels are counted
+  in `grid` and the map, and never written to a public file.
+- **aisstream** has no published reuse terms, so vessels whose latest report
+  came through it are left out entirely. That undercounts places where it is
+  the quickest feed; each day's notes give the number. aisstream shuts down
+  on 31 December 2026, after which most of those vessels arrive via other feeds.
+- Feeds the licence page does not list (for example UDP feeders) are
+  treated like AISHub: counted, not published.
+
+Open Waters is free for personal use; commercial use needs a paid plan or a
+contributed receiver. This is AIS from shore receivers only, so the open
+ocean far from land is mostly empty.
 
 ## Design
 
@@ -80,6 +112,10 @@ FROM 'air-2026-12-09-tracks.parquet' WHERE entity_id = 'a6d74e' ORDER BY ts;
 - Airport ground vehicles (categories C0 to C2) are kept but never count as
   airborne.
 
+- Sea counts are vessels heard in the 30 minutes before each sweep, not a
+  continuous track. GitHub runs scheduled jobs late or skips them when busy,
+  so some half-hours have no sweep; the day's notes list them.
+
 ## Data licence
 
 Data derived from adsb.lol is under the
@@ -87,10 +123,18 @@ Data derived from adsb.lol is under the
 credit adsb.lol, and share any publicly used derived database under ODbL.
 This repository is public, so its release assets are public ODbL databases.
 
+Sea data comes from Open Waters AIS. Rows in `tracks-open` keep their feed:
+BarentsWatch rows are under NLOD 2.0 (data delivered by BarentsWatch,
+distributed by the Norwegian Coastal Administration), Digitraffic rows under
+CC BY 4.0 (Fintraffic / digitraffic.fi; changed here by resampling to
+half-hour sweeps and adding derived fields), volunteer rows under ODbL 1.0.
+The compiled sea files are offered under ODbL 1.0. AISHub data appears only
+as aggregate counts.
+
 ## Roadmap
 
 1. **Air** (adsb.lol history), running.
-2. **Sea**: aisstream.io live AIS. Needs a free API key stored as a repo secret.
+2. **Sea** (Open Waters AIS, half-hourly sweeps), running.
 3. **Rail and transit**: GTFS Realtime feeds via Transitland, country by country.
 4. **Roads**: TomTom segment speeds for chosen corridors, entering as flow cells.
 5. **Derived**: baselines per cell and hour of week, anomaly flags, a

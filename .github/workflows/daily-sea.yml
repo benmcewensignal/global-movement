@@ -1,0 +1,93 @@
+name: daily-sea
+
+# After midnight UTC: merge yesterday's half-hourly sweeps into the day's files
+# (tracks-open, grid, coverage, web, run) on the sea-YYYY-MM-DD release, then
+# refresh the list of 10-degree tiles that have had vessels in the last day,
+# which the sweeps use to skip empty ocean. Can be run by hand for any date.
+
+on:
+  schedule:
+    - cron: "52 0 * * *"
+  workflow_dispatch:
+    inputs:
+      date:
+        description: "UTC date to merge, YYYY-MM-DD, 'yesterday' or 'none'"
+        required: false
+        default: "yesterday"
+      discover:
+        description: "Also refresh the tile list"
+        required: false
+        type: boolean
+        default: true
+
+concurrency:
+  group: daily-sea
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  merge:
+    if: ${{ inputs.date != 'none' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      IN: ${{ inputs.date || 'yesterday' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install .
+
+      - name: Merge and publish
+        run: |
+          if [ "$IN" = "yesterday" ]; then D=$(date -u -d yesterday +%F); else D=$(date -u -d "$IN" +%F); fi
+          TAG="sea-$D"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p "sea-${D}T*" -D chunks
+          python -m movement sea-day --date "$D" --chunks chunks --out out > run.json
+          mkdir -p assets
+          cp "out/tracks/sea/$D.parquet"   "assets/sea-$D-tracks-open.parquet"
+          cp "out/grid/sea/$D.parquet"     "assets/sea-$D-grid.parquet"
+          cp "out/coverage/sea/$D.parquet" "assets/sea-$D-coverage.parquet"
+          cp "out/web/sea/$D.json"         "assets/sea-$D-web.json"
+          cp run.json                      "assets/sea-$D-run.json"
+          python -m movement.notes run.json > notes.md
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+          gh release upload "$TAG" assets/* --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "Sea $D" --notes-file notes.md --prerelease=false
+
+  discover:
+    if: ${{ github.event_name == 'schedule' || inputs.discover }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install .
+
+      - name: Find tiles with vessels
+        run: python -m movement sea-discover --out meta > discover.json
+
+      - name: Publish tile list
+        run: |
+          if ! gh release view sea-meta --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create sea-meta --repo "$GITHUB_REPOSITORY" --prerelease --title "Sea tile list" \
+              --notes "The 10-degree tiles that have had vessels in the last day. Used by sweep-sea; refreshed daily by daily-sea."
+          fi
+          gh release upload sea-meta meta/tiles.json --repo "$GITHUB_REPOSITORY" --clobber
+          { echo '```json'; cat discover.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

@@ -82,6 +82,46 @@ def _boundary(cell: int) -> list[float]:
     return out
 
 
+def frame_payload(grid_table: pa.Table, coverage: pa.Table, res: int, bucket_min: int,
+                  primary: str = "moving_minutes", secondary: str = "large_minutes") -> dict:
+    """Cells, outlines, coverage and per-bucket values (mean concurrent x 10)
+    for a map, rolled up from any grid."""
+    g = rollup(grid_table, res, bucket_min)
+    cov_parents = {h3i.cell_to_parent(int(c), res) for c in coverage.column("cell").to_numpy()}
+    act_cells = set(int(c) for c in np.unique(g.column("cell").to_numpy()))
+    cells = sorted(cov_parents | act_cells)
+    index = {c: i for i, c in enumerate(cells)}
+
+    frames = []
+    ts_col = g.column("ts").to_pylist()
+    cell_col = g.column("cell").to_numpy()
+    a_col = g.column(primary).to_numpy(zero_copy_only=False)
+    l_col = g.column(secondary).to_numpy(zero_copy_only=False)
+    by_ts: dict = {}
+    for i, ts in enumerate(ts_col):
+        by_ts.setdefault(ts, []).append(i)
+    for ts in sorted(by_ts):
+        idx, a, lg = [], [], []
+        for r in by_ts[ts]:
+            va = int(round(10 * (a_col[r] or 0) / bucket_min))
+            vl = int(round(10 * (l_col[r] or 0) / bucket_min))
+            if va == 0 and vl == 0:
+                continue
+            idx.append(index[int(cell_col[r])])
+            a.append(va)
+            lg.append(vl)
+        frames.append({"t": ts.strftime("%H:%M"), "i": idx, "a": a, "l": lg})
+    return {
+        "res": res,
+        "bucket_min": bucket_min,
+        "value_scale": 10,  # frame values are mean concurrent entities x 10
+        "cells": [format(c, "x") for c in cells],
+        "boundaries": [_boundary(c) for c in cells],
+        "coverage": sorted(index[c] for c in cov_parents),
+        "frames": frames,
+    }
+
+
 def export(
     tracks: pa.Table,
     grid_table: pa.Table,
@@ -92,47 +132,63 @@ def export(
     bucket_min: int = WEB_BUCKET_MIN,
 ) -> dict:
     s, series = summary(tracks, coverage)
-    g = rollup(grid_table, res, bucket_min)
-
-    cov_parents = {h3i.cell_to_parent(int(c), res) for c in coverage.column("cell").to_numpy()}
-    act_cells = set(int(c) for c in np.unique(g.column("cell").to_numpy()))
-    cells = sorted(cov_parents | act_cells)
-    index = {c: i for i, c in enumerate(cells)}
-
-    frames = []
-    ts_col = g.column("ts").to_pylist()
-    cell_col = g.column("cell").to_numpy()
-    moving = g.column("moving_minutes").to_numpy()
-    large = g.column("large_minutes").to_numpy()
-    by_ts: dict = {}
-    for i, ts in enumerate(ts_col):
-        by_ts.setdefault(ts, []).append(i)
-    for ts in sorted(by_ts):
-        rows = by_ts[ts]
-        idx, a, lg = [], [], []
-        for r in rows:
-            va = int(round(10 * moving[r] / bucket_min))
-            vl = int(round(10 * (large[r] or 0) / bucket_min))
-            if va == 0 and vl == 0:
-                continue
-            idx.append(index[int(cell_col[r])])
-            a.append(va)
-            lg.append(vl)
-        frames.append({"t": ts.strftime("%H:%M"), "i": idx, "a": a, "l": lg})
-
     return {
         "version": 1,
         "date": day.isoformat(),
         "mode": "air",
         "source": source,
         "license": "Data: adsb.lol globe_history, Open Database License (ODbL) 1.0",
-        "res": res,
-        "bucket_min": bucket_min,
-        "value_scale": 10,  # frame values are mean concurrent aircraft x 10
         "summary": s,
         "series": series,
-        "cells": [format(c, "x") for c in cells],
-        "boundaries": [_boundary(c) for c in cells],
-        "coverage": sorted(index[c] for c in cov_parents),
-        "frames": frames,
+        **frame_payload(grid_table, coverage, res, bucket_min),
+    }
+
+
+def sea_summary(grid_table: pa.Table, coverage: pa.Table) -> tuple[dict, dict]:
+    per = _q("""
+        SELECT ts, sum(entity_minutes) / any_value(bucket_min) AS vessels,
+               sum(moving_minutes) / any_value(bucket_min) AS moving,
+               sum(cargo_minutes) / any_value(bucket_min) AS cargo,
+               sum(tanker_minutes) / any_value(bucket_min) AS tanker,
+               sum(passenger_minutes) / any_value(bucket_min) AS passenger,
+               sum(fishing_minutes) / any_value(bucket_min) AS fishing
+        FROM g GROUP BY ts ORDER BY ts
+    """, g=grid_table)
+    v = per.column("vessels").to_numpy()
+    times = [t.strftime("%H:%M") for t in per.column("ts").to_pylist()]
+    cov_cells = coverage.column("cell").to_numpy()
+    cov_km2 = float(sum(h3i.cell_area(int(c), unit="km^2") for c in cov_cells))
+    mean = lambda k: round(float(per.column(k).to_numpy().mean()), 1) if per.num_rows else 0.0  # noqa: E731
+    i_peak = int(np.argmax(v)) if len(v) else 0
+    s = {
+        "buckets": int(per.num_rows),
+        "vessels_mean": mean("vessels"),
+        "vessels_peak": int(round(v[i_peak])) if len(v) else 0,
+        "vessels_peak_utc": times[i_peak] if times else None,
+        "moving_mean": mean("moving"),
+        "cargo_mean": mean("cargo"),
+        "tanker_mean": mean("tanker"),
+        "passenger_mean": mean("passenger"),
+        "fishing_mean": mean("fishing"),
+        "coverage_cells_res3": int(len(cov_cells)),
+        "coverage_km2": round(cov_km2),
+        "coverage_share_of_earth": round(cov_km2 / EARTH_KM2, 3),
+    }
+    series = {"time": times, **{k: [round(float(x), 1) for x in per.column(k).to_numpy()]
+                                 for k in ("vessels", "moving", "cargo", "tanker")}}
+    return s, series
+
+
+def export_sea(grid_table: pa.Table, coverage: pa.Table, day: dt.date, attribution: str,
+               res: int = WEB_RES, bucket_min: int = WEB_BUCKET_MIN) -> dict:
+    s, series = sea_summary(grid_table, coverage)
+    return {
+        "version": 1,
+        "date": day.isoformat(),
+        "mode": "sea",
+        "source": "openwaters",
+        "license": attribution,
+        "summary": s,
+        "series": series,
+        **frame_payload(grid_table, coverage, res, bucket_min, primary="entity_minutes", secondary="large_minutes"),
     }

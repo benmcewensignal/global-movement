@@ -33,9 +33,42 @@ def render(run: dict) -> str:
     ])
 
 
+def render_sea(run: dict) -> str:
+    s = run["summary"]
+    shares = ", ".join(f"{k} {v:.0%}" for k, v in run.get("feed_share", {}).items())
+    missing = run.get("buckets_missing", [])
+    return "\n".join([
+        f"**Sea, {run['date']} (UTC).** Source: {run['attribution']}",
+        "",
+        f"- Sweeps: {run['sweeps']} of 48 half-hours"
+        + (f" (missing {', '.join(missing[:12])}{'...' if len(missing) > 12 else ''})" if missing else ""),
+        f"- Vessels heard per sweep (last 30 minutes): mean {run['vessels_per_sweep']['mean']:,.0f}, "
+        f"range {run['vessels_per_sweep']['min']:,} to {run['vessels_per_sweep']['max']:,}",
+        f"- Peak: {s['vessels_peak']:,} in the half-hour from {s['vessels_peak_utc']} UTC",
+        f"- Average per half-hour: {s['cargo_mean']:,.0f} cargo, {s['tanker_mean']:,.0f} tankers, "
+        f"{s['passenger_mean']:,.0f} passenger, {s['fishing_mean']:,.0f} fishing; {s['moving_mean']:,.0f} under way",
+        f"- Feeds behind the latest reports: {shares}",
+        f"- Left out because the latest report came through aisstream (no reuse terms): "
+        f"about {run.get('left_out_aisstream_mean', 0):,.0f} vessels per sweep",
+        f"- Receiver coverage: {s['coverage_share_of_earth']:.1%} of the Earth's surface "
+        f"({s['coverage_cells_res3']:,} H3 resolution-3 cells)",
+        f"- Public track rows: {run['public_rows']:,} from {run['public_vessels']:,} vessels "
+        "(BarentsWatch, Digitraffic and volunteer stations only)",
+        "",
+        "Assets: `tracks-open` (one row per vessel per sweep, republishable feeds only, each row keeps its feed), "
+        "`grid` (H3 resolution 4, half-hour sums from all usable feeds), `coverage` (H3 resolution 3), "
+        "`web` (map frames), `run` (these statistics). The `sea-<date>T<HHMM>-*` files are the individual sweeps.",
+        "",
+        "AISHub positions are counted in the grid but never published, as its terms allow derived statistics "
+        "and forbid passing on positions. Derived data: ODbL 1.0.",
+        "",
+    ])
+
+
 def main() -> int:
     with open(sys.argv[1]) as f:
-        sys.stdout.write(render(json.load(f)))
+        run = json.load(f)
+    sys.stdout.write(render_sea(run) if run.get("mode") == "sea" else render(run))
     return 0
 
 

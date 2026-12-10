@@ -1,0 +1,57 @@
+name: sweep-sea
+
+# Every half hour: one snapshot of every vessel Open Waters heard in the last
+# 30 minutes, saved as three small files on the day's release, sea-YYYY-MM-DD
+# (tracks-open, grid, run). daily-sea merges them after midnight. Requests are
+# paced at 1.5 a second, under the anonymous limit of 120 a minute, and skip
+# tiles of empty ocean using the list daily-sea keeps on the sea-meta release.
+
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: sweep-sea
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install .
+
+      - name: Tile list
+        run: |
+          gh release download sea-meta --repo "$GITHUB_REPOSITORY" -p tiles.json -D meta \
+            || echo "no tile list yet: sweeping the whole world"
+
+      - name: Sweep
+        run: python -m movement sea-sweep --out chunk --tiles meta/tiles.json
+
+      - name: Upload to the day's release
+        run: |
+          RUN=$(ls chunk/*-run.json)
+          D=$(basename "$RUN" | sed -E 's/^sea-([0-9]{4}-[0-9]{2}-[0-9]{2})T.*/\1/')
+          TAG="sea-$D"
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease \
+              --title "Sea $D (sweeps in progress)" \
+              --notes "Half-hourly sweeps for $D UTC. The merged day files are added after midnight." || true
+          fi
+          gh release upload "$TAG" chunk/* --repo "$GITHUB_REPOSITORY" --clobber
+          { echo '```json'; cat "$RUN"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
