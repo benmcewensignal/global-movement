@@ -2,10 +2,11 @@
 
     python -m movement air-day --date 2026-12-09 --out out
     python -m movement web --date 2026-12-09 --out out
+    python -m movement trips --date 2026-12-09 --out out
 
 air-day streams one day of adsb.lol history and writes the tracks, grid and
-coverage layers, then the web export. web rebuilds only the web export from
-files already on disk.
+coverage layers, then the web exports (map frames and globe flight paths).
+web and trips rebuild one export from files already on disk.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ import time
 
 import pyarrow.parquet as pq
 
-from movement import frames, grid, store
+from movement import frames, grid, store, trips
 from movement.adapters import adsblol_history
 
 log = logging.getLogger("movement")
@@ -59,14 +60,34 @@ def air_day(args) -> dict:
     web = frames.export(tracks, g, cov, day, source=adsblol_history.SOURCE)
     with open(store.path(args.out, "web", "air", day, "json"), "w") as f:
         json.dump(web, f, separators=(",", ":"))
+    trip_stats = write_trips(tracks, day, args.out)
     stats.update({
         "date": day.isoformat(),
+        "trips": trip_stats,
         "grid_rows": g.num_rows,
         "coverage_cells": cov.num_rows,
         "summary": web["summary"],
         "total_seconds": round(time.time() - t0, 1),
     })
     return stats
+
+
+def write_trips(tracks, day: dt.date, out: str) -> dict:
+    """Flight paths for the globe, one binary file per class."""
+    built = trips.build(tracks, day)
+    result = dict(built["stats"])
+    for cls in ("large", "other"):
+        text = trips.pack_json(built[cls], day, adsblol_history.SOURCE, cls)
+        with open(store.path(out, "web", "air", day, "json", suffix=f"-trips-{cls}"), "w") as f:
+            f.write(text)
+        result[cls] = {"trips": built[cls]["n_trips"], "points": int(len(built[cls]["lon"])), "bytes": len(text)}
+    log.info("trips: %s", result)
+    return result
+
+
+def trips_only(args) -> dict:
+    tracks = pq.read_table(store.path(args.out, "tracks", "air", args.date))
+    return write_trips(tracks, args.date, args.out)
 
 
 def web_only(args) -> dict:
@@ -97,6 +118,11 @@ def main(argv=None) -> int:
     w.add_argument("--date", type=_date, required=True)
     w.add_argument("--out", default="out")
     w.set_defaults(fn=web_only)
+
+    t = sub.add_parser("trips", help="rebuild the globe's flight paths from tracks on disk")
+    t.add_argument("--date", type=_date, required=True)
+    t.add_argument("--out", default="out")
+    t.set_defaults(fn=trips_only)
 
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")

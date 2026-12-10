@@ -10,6 +10,11 @@ on:
         description: "UTC date, YYYY-MM-DD"
         required: true
         type: string
+      force:
+        description: "Replace the day's release if it already exists"
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   ingest:
@@ -23,10 +28,17 @@ jobs:
     steps:
       - name: Skip if already ingested
         id: check
+        env:
+          FORCE: ${{ inputs.force }}
         run: |
           if gh release view "air-$D" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "air-$D already exists, nothing to do"
+            if [ "$FORCE" = "true" ]; then
+              echo "air-$D exists and force is set: it will be replaced after a successful run"
+              echo "replace=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "exists=true" >> "$GITHUB_OUTPUT"
+              echo "air-$D already exists, nothing to do"
+            fi
           fi
 
       - uses: actions/checkout@v4
@@ -54,7 +66,12 @@ jobs:
           cp "out/grid/air/$D.parquet"     "assets/air-$D-grid.parquet"
           cp "out/coverage/air/$D.parquet" "assets/air-$D-coverage.parquet"
           cp "out/web/air/$D.json"         "assets/air-$D-web.json"
+          cp "out/web/air/$D-trips-large.json" "assets/air-$D-trips-large.json"
+          cp "out/web/air/$D-trips-other.json" "assets/air-$D-trips-other.json"
           cp run.json                      "assets/air-$D-run.json"
           python -m movement.notes run.json > notes.md
           cat notes.md >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ steps.check.outputs.replace }}" = "true" ]; then
+            gh release delete "air-$D" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+          fi
           gh release create "air-$D" assets/* --title "Air $D" --notes-file notes.md

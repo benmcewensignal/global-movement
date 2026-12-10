@@ -38,23 +38,23 @@ def test_one_sample_per_minute_takes_first_point():
 
 
 def test_short_gap_is_interpolated():
-    trace = [pt(0, 50.0, 0.0), pt(200, 52.0, 2.0)]
+    trace = [pt(0, 50.0, 0.0), pt(200, 50.3, 0.3)]  # about 200 m/s
     p = a.parse_trace(blob(trace), DAY_START)
     assert p["minute"].tolist() == [0, 1, 2, 3]
     assert p["interpolated"].tolist() == [False, True, True, False]
-    assert p["lat"][1] == pytest.approx(50.6, abs=1e-4)  # 60/200 of the way
-    assert p["lon"][2] == pytest.approx(1.2, abs=1e-4)
+    assert p["lat"][1] == pytest.approx(50.09, abs=1e-4)  # 60/200 of the way
+    assert p["lon"][2] == pytest.approx(0.18, abs=1e-4)
     assert math.isnan(p["speed_mps"][1])
 
 
 def test_long_gap_is_left_unobserved():
-    trace = [pt(0, 50.0, 0.0), pt(1000, 52.0, 2.0)]
+    trace = [pt(0, 50.0, 0.0), pt(1000, 51.0, 1.0)]
     p = a.parse_trace(blob(trace), DAY_START)
     assert p["minute"].tolist() == [0, 16]
 
 
 def test_new_leg_is_not_bridged():
-    trace = [pt(0, 50.0, 0.0), pt(200, 52.0, 2.0, flags=2)]
+    trace = [pt(0, 50.0, 0.0), pt(200, 50.3, 0.3, flags=2)]
     p = a.parse_trace(blob(trace), DAY_START)
     assert p["minute"].tolist() == [0, 3]
 
@@ -132,3 +132,35 @@ def test_ingest_stream_end_to_end(tmp_path):
 
 def test_release_tag():
     assert a.release_tag(DAY) == "v2026.12.09-planes-readsb-prod-0"
+
+
+def test_single_position_jump_is_dropped():
+    trace = [pt(t, 51.0, -0.01 * t / 10, alt=30000) for t in range(0, 300, 10)]
+    trace[12] = pt(120, 0.0, 0.0, alt=30000)  # a decoder glitch at null island
+    p = a.parse_trace(blob(trace), DAY_START)
+    assert p["jumps_dropped"] == 1
+    assert p["lat"].min() > 50  # nothing near (0, 0)
+    assert p["minute"].tolist() == [0, 1, 2, 3, 4]
+
+
+def test_bad_first_position_is_recovered():
+    trace = [pt(0, -89.99, 148.9)] + [pt(t, 51.0, 0.0 + 0.002 * t) for t in range(10, 200, 10)]
+    p = a.parse_trace(blob(trace), DAY_START)
+    assert p["lat"].min() > 50
+    assert p["jumps_dropped"] == 1
+
+
+def test_two_transponders_sharing_an_address_keep_one_stream():
+    trace = []
+    for i, t in enumerate(range(0, 600, 30)):
+        trace.append(pt(t, 31.5, -110.7) if i % 2 == 0 else pt(t, -25.5, 28.2))
+    p = a.parse_trace(blob(trace), DAY_START)
+    assert set(map(round, p["lat"].tolist())) == {32}  # only the first stream survives
+    assert p["jumps_dropped"] == 10
+
+
+def test_fast_but_possible_flight_is_kept():
+    # 300 m/s, a strong jet stream: 0.27 degrees of longitude per minute at 0 lat
+    trace = [pt(m * 60, 0.0, 0.1617 * m) for m in range(10)]
+    p = a.parse_trace(blob(trace), DAY_START)
+    assert p["jumps_dropped"] == 0 and len(p["minute"]) == 10

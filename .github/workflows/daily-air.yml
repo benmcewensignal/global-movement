@@ -15,6 +15,11 @@ on:
         description: "UTC date to ingest, YYYY-MM-DD, or 'yesterday'"
         required: false
         default: "yesterday"
+      force:
+        description: "Replace the day's release if it already exists"
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: ingest-air
@@ -41,3 +46,4 @@ jobs:
     uses: ./.github/workflows/ingest-air.yml
     with:
       date: ${{ needs.resolve.outputs.date }}
+      force: ${{ inputs.force == true }}

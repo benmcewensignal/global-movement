@@ -16,8 +16,9 @@ release named `air-YYYY-MM-DD`:
 | `grid` | H3 resolution 4 cells (~1,770 km²) by 5-minute bucket: aircraft-minutes, airborne, large aircraft, speed | ~17 MB |
 | `coverage` | H3 resolution 3 cells where the network saw anything that day | ~50 KB |
 | `web` | Map frames (resolution 2, 30-minute buckets) | ~0.5 MB |
+| `trips-large`, `trips-other` | Flight paths for the globe, airliner-size and other, gaps over the ocean joined along great circles and flagged as estimated | ~4.6 MB, ~3 MB |
 
-First day processed, 9 December 2026: 72,713 aircraft tracked, 11,161
+First day processed, 9 December 2026: 72,713 aircraft tracked, 11,160
 airborne at the 20:32 UTC peak, 4,082 at the 06:12 UTC low, network coverage
 over 14% of the Earth's surface. A full day takes about 2.5 minutes on two
 cores.
@@ -34,6 +35,10 @@ cores.
 - **Coverage is explicit.** A cell missing from `coverage` is unknown, not
   empty. Each receiver sees a few hundred kilometres, so most of
   the open ocean is unobserved.
+- **Implausible jumps are dropped.** A position more than 5 km from the
+  last one at over 400 m/s is held back and only kept if the next few
+  agree with it. This removes decoder glitches, two transponders sharing a
+  default address, and most GPS spoofing (the Gulf, Myanmar, the Black Sea).
 - **One sample per aircraft per minute.** The first position in each minute.
   Gaps of up to 5 minutes are interpolated and flagged (`interpolated`);
   longer gaps, or a gap across a detected landing, are left unobserved.
@@ -48,7 +53,8 @@ python -m movement air-day --date 2026-12-09 --out out
 ```
 
 From GitHub: Actions, then `daily-air` (one date) or `backfill-air` (a date
-range, up to 62 days). Days that already have a release are skipped.
+range, up to 62 days). Days that already have a release are skipped;
+`daily-air` with `force` set replaces one.
 
 ## Query it
 

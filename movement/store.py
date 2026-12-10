@@ -7,6 +7,8 @@ and day:
     <root>/grid/<mode>/<YYYY-MM-DD>.parquet       H3 cell x time bucket sums
     <root>/coverage/<mode>/<YYYY-MM-DD>.parquet   cells the sensors saw at all
     <root>/web/<mode>/<YYYY-MM-DD>.json           compact frames for the map
+    <root>/web/air/<YYYY-MM-DD>-trips-large.json  airliner flight paths for the globe
+    <root>/web/air/<YYYY-MM-DD>-trips-other.json  all other flight paths
 
 The root can be a local folder or a downloaded set of release assets; DuckDB
 reads the files directly, e.g.
@@ -36,9 +38,9 @@ def parquet_options(schema: pa.Schema) -> dict:
     }
 
 
-def path(root: str, layer: str, mode: str, day: dt.date, ext: str = "parquet") -> str:
+def path(root: str, layer: str, mode: str, day: dt.date, ext: str = "parquet", suffix: str = "") -> str:
     if layer not in LAYERS:
         raise ValueError(f"unknown layer {layer}")
-    p = os.path.join(root, layer, mode, f"{day.isoformat()}.{ext}")
+    p = os.path.join(root, layer, mode, f"{day.isoformat()}{suffix}.{ext}")
     os.makedirs(os.path.dirname(p), exist_ok=True)
     return p

@@ -13,8 +13,9 @@ Trace point layout (readsb README-json):
     [10] geometric altitude ...
 
 This adapter streams the parts over HTTP without writing the tar to disk,
-reduces each aircraft to one sample per minute, fills gaps of up to
-MAX_GAP_S by linear interpolation (flagged), and writes TRACKS_AIR rows.
+drops position jumps no aircraft could fly, reduces each aircraft to one
+sample per minute, fills gaps of up to MAX_GAP_S by linear interpolation
+(flagged), and writes TRACKS_AIR rows.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ import datetime as dt
 import gzip
 import io
 import logging
+import math
 import multiprocessing
 import os
 import tarfile
@@ -46,6 +48,15 @@ log = logging.getLogger(__name__)
 
 SOURCE = "adsblol"
 MAX_GAP_S = 300  # fill gaps up to 5 minutes; longer gaps are left unobserved
+# Position jumps no aircraft could fly: spoofed GPS, two transponders sharing a
+# default address, decoder glitches. A point more than MIN_JUMP_M away from the
+# last accepted one at more than MAX_SPEED_MPS is held back, and accepted only
+# once JUMP_CONFIRM consecutive held points agree with each other (which also
+# recovers when the first point of a trace was the bad one).
+MAX_SPEED_MPS = 400.0
+MIN_JUMP_M = 5000.0
+JUMP_CONFIRM = 3
+DEG_M = 111_195.0
 BATCH_FILES = 400
 URL = "https://github.com/adsblol/globe_history_{year}/releases/download/{tag}/{tag}.tar.{part}"
 
@@ -144,10 +155,69 @@ def _wrap_lon(lon: float) -> float:
     return (lon + 180.0) % 360.0 - 180.0
 
 
+def _reachable(lat1: float, lon1: float, t1: float, lat2: float, lon2: float, t2: float) -> bool:
+    """Could an aircraft get from one position to the other in the time between?"""
+    dlat = lat2 - lat1
+    dlon = lon2 - lon1
+    if dlon > 180:
+        dlon -= 360
+    elif dlon < -180:
+        dlon += 360
+    x = dlon * math.cos(math.radians(0.5 * (lat1 + lat2)))
+    d2 = (dlat * dlat + x * x) * (DEG_M * DEG_M)
+    if d2 <= MIN_JUMP_M * MIN_JUMP_M:
+        return True
+    dt = max(t2 - t1, 1.0)
+    return d2 <= (MAX_SPEED_MPS * dt) ** 2
+
+
+def plausible_points(trace: list, ts0: float, day_start: int) -> tuple[list, int]:
+    """The trace's points inside the day, minus implausible position jumps.
+    Returns the kept points and how many were dropped as jumps."""
+    day_end = day_start + 86400
+    out: list = []
+    held: list = []
+    dropped = 0
+    streak = 0  # index in out where the current run of agreeing points began
+    at = alat = alon = None
+    for p in trace:
+        t = ts0 + p[0]
+        if t < day_start or t >= day_end:
+            continue
+        la, lo = p[1], p[2]
+        if la is None or lo is None or not -90.0 <= la <= 90.0:
+            dropped += 1
+            continue
+        if at is not None and not _reachable(alat, alon, at, la, lo, t):
+            q = held[-1] if held else None
+            if q is not None and _reachable(q[1], q[2], ts0 + q[0], la, lo, t):
+                held.append(p)
+            else:
+                dropped += len(held)
+                held = [p]
+            if len(held) >= JUMP_CONFIRM:
+                # a short run before the jump was the outlier (a bad first fix, say)
+                if len(out) - streak < JUMP_CONFIRM:
+                    dropped += len(out) - streak
+                    del out[streak:]
+                streak = len(out)
+                out.extend(held)
+                q = held[-1]
+                at, alat, alon = ts0 + q[0], q[1], q[2]
+                held = []
+            continue
+        dropped += len(held)
+        held = []
+        out.append(p)
+        at, alat, alon = t, la, lo
+    return out, dropped + len(held)
+
+
 def parse_trace(blob: bytes, day_start: int, max_gap_s: int = MAX_GAP_S) -> dict | None:
     """Reduce one aircraft-day trace to one sample per minute.
 
-    The sample for a minute is the first position received in it. Minutes
+    Implausible position jumps are dropped first (plausible_points). The
+    sample for a minute is the first position received in it. Minutes
     inside a gap of at most max_gap_s, not crossing a new-leg flag, get a
     linearly interpolated position marked interpolated=True.
     """
@@ -157,7 +227,7 @@ def parse_trace(blob: bytes, day_start: int, max_gap_s: int = MAX_GAP_S) -> dict
     if not trace:
         return None
     ts0 = d["timestamp"]
-    day_end = day_start + 86400
+    points, jumps = plausible_points(trace, ts0, day_start)
 
     minute, lat, lon, alt, gnd, spd, hdg, interp, src, calls = ([] for _ in range(10))
     callsign = None
@@ -167,10 +237,8 @@ def parse_trace(blob: bytes, day_start: int, max_gap_s: int = MAX_GAP_S) -> dict
     prev_alt = None
     prev_gnd = False
 
-    for p in trace:
+    for p in points:
         t = ts0 + p[0]
-        if t < day_start or t >= day_end:
-            continue
         ac = p[8]
         if ac is not None:
             f = ac.get("flight")
@@ -254,6 +322,7 @@ def parse_trace(blob: bytes, day_start: int, max_gap_s: int = MAX_GAP_S) -> dict
         "interpolated": np.asarray(interp, dtype=bool),
         "pos_source": src,
         "callsign": calls,
+        "jumps_dropped": jumps,
     }
 
 
@@ -319,7 +388,7 @@ def build_table(parsed: list[dict], day_start: int) -> pa.Table:
 
 
 def _process_batch(blobs: list[bytes], day_start: int, max_gap_s: int):
-    parsed, errors, points = [], 0, 0
+    parsed, errors = [], 0
     for b in blobs:
         try:
             p = parse_trace(b, day_start, max_gap_s)
@@ -329,8 +398,8 @@ def _process_batch(blobs: list[bytes], day_start: int, max_gap_s: int):
         if p is not None:
             parsed.append(p)
     if not parsed:
-        return None, errors, len(blobs)
-    return build_table(parsed, day_start), errors, len(blobs)
+        return None, errors, len(blobs), 0
+    return build_table(parsed, day_start), errors, len(blobs), sum(p["jumps_dropped"] for p in parsed)
 
 
 def ingest_stream(
@@ -345,14 +414,15 @@ def ingest_stream(
     `out_path` as parquet. Returns run statistics."""
     day_start = int(dt.datetime(day.year, day.month, day.day, tzinfo=dt.timezone.utc).timestamp())
     workers = workers or os.cpu_count() or 1
-    stats = {"files": 0, "errors": 0, "rows": 0, "aircraft": 0}
+    stats = {"files": 0, "errors": 0, "rows": 0, "aircraft": 0, "jumps_dropped": 0}
     writer = pq.ParquetWriter(out_path, TRACKS_AIR, **PARQUET_OPTS)
     t0 = time.time()
 
     def drain(fut):
-        table, errors, nfiles = fut.result()
+        table, errors, nfiles, jumps = fut.result()
         stats["files"] += nfiles
         stats["errors"] += errors
+        stats["jumps_dropped"] += jumps
         if table is not None:
             stats["rows"] += table.num_rows
             stats["aircraft"] += len(table.column("entity_id").chunk(0).dictionary)
