@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       set:
-        description: "1 for the full survey, 2 for follow-up checks"
+        description: "1 survey, 2 follow-up checks, 3 format samples"
         required: false
         default: "1"
 
@@ -32,4 +32,4 @@ jobs:
           gh release view probe-roads --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
             || gh release create probe-roads --repo "$GITHUB_REPOSITORY" --prerelease --title "Road sources probe" \
                  --notes "Which keyless road-traffic sources answer from a GitHub runner."
-          for i in 1 2 3; do gh release upload probe-roads probe/*.json --repo "$GITHUB_REPOSITORY" --clobber && break; sleep 15; done
+          for i in 1 2 3; do gh release upload probe-roads probe/* --repo "$GITHUB_REPOSITORY" --clobber && break; sleep 15; done

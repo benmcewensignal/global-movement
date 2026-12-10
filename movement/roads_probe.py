@@ -73,6 +73,79 @@ SOURCES_2 = [
 ]
 
 
+NORWAY_MULTI = ('{"query":"{ a: trafficData(trafficRegistrationPointId: \\"52742V2282262\\") { volume { byHour('
+                'from: \\"2026-12-10T10:00:00+00:00\\", to: \\"2026-12-10T23:00:00+00:00\\") { edges { node { from to '
+                'total { volumeNumbers { volume } coverage { percentage } } byLengthRange { lengthRange { lowerBound upperBound } '
+                'total { volumeNumbers { volume } } } } } } } } '
+                'b: trafficData(trafficRegistrationPointId: \\"41517V704478\\") { volume { byHour('
+                'from: \\"2026-12-10T10:00:00+00:00\\", to: \\"2026-12-10T23:00:00+00:00\\") { edges { node { from to '
+                'total { volumeNumbers { volume } } } } } } } }"}')
+NORWAY_ALL = ('{"query":"{ trafficRegistrationPoints { id name trafficRegistrationType registrationFrequency '
+              'location { coordinates { latLon { lat lon } } roadReference { shortForm } } '
+              'dataTimeSpan { latestData { volumeByHour } } } }"}')
+
+SAMPLES = [
+    # name, url, headers, body, bytes of (decompressed) text to keep (0 = whole file, raw)
+    ("ndw_meetgegevens.xml", "https://opendata.ndw.nu/snelheden_en_intensiteiten_meetgegevens.xml.gz", {}, None, 400_000),
+    ("ndw_configuratie.xml", "https://opendata.ndw.nu/snelheden_en_intensiteiten_configuratie_meetlocaties.xml.gz",
+     {}, None, 400_000),
+    ("miv_data.xml", "http://miv.opendata.belfla.be/miv/verkeersdata", {}, None, 300_000),
+    ("miv_config.xml", "http://miv.opendata.belfla.be/miv/configuratie/xml", {}, None, 300_000),
+    ("fr_qtv.xml", "https://tipi.bison-fute.gouv.fr/bison-fute-ouvert/publicationsDIR/QTV-DIR/qtvDir.xml", {}, None,
+     300_000),
+    ("fr_ref.csv", "https://tipi.bison-fute.gouv.fr/bison-fute-ouvert/publicationsDIR/QTV-DIR/refDir.csv", {}, None,
+     60_000),
+    ("fi_tms_data.json", "https://tie.digitraffic.fi/api/tms/v1/stations/data", {"Digitraffic-User": "global-movement"},
+     None, 300_000),
+    ("fi_tms_stations.json", "https://tie.digitraffic.fi/api/tms/v1/stations", {"Digitraffic-User": "global-movement"},
+     None, 100_000),
+    ("fi_tms_sensors.json", "https://tie.digitraffic.fi/api/tms/v1/sensors", {"Digitraffic-User": "global-movement"},
+     None, 200_000),
+    ("no_volume_multi.json", "https://trafikkdata-api.atlas.vegvesen.no/", {"Content-Type": "application/json"},
+     NORWAY_MULTI, 200_000),
+    ("no_points_all.json", "https://trafikkdata-api.atlas.vegvesen.no/", {"Content-Type": "application/json"},
+     NORWAY_ALL, 3_000_000),
+    ("hk_raw.xml", "https://resource.data.one.gov.hk/td/traffic-detectors/rawSpeedVol-all.xml", {}, None, 200_000),
+    ("hk_locations.csv", "https://static.data.gov.hk/td/traffic-data-strategic-major-roads/info/"
+     "traffic_speed_volume_occ_info.csv", {}, None, 300_000),
+    ("mn_stat.xml", "https://data.dot.state.mn.us/iris_xml/stat_sample.xml.gz", {}, None, 100_000),
+    ("mn_station_sample.json", "https://data.dot.state.mn.us/iris/station_sample", {}, None, 60_000),
+    ("mn_metro_config.xml", "https://data.dot.state.mn.us/iris_xml/metro_config.xml.gz", {}, None, 300_000),
+    ("de_truck_toll.xlsx", "https://www.destatis.de/DE/Themen/Branchen-Unternehmen/Industrie-Verarbeitendes-Gewerbe/"
+     "Publikationen/Downloads-Konjunktur/statistischer-bericht-lkw-maut-fahrleistungsindex-5421901.xlsx"
+     "?__blob=publicationFile", {}, None, 0),
+]
+
+
+def sample(dest: str, name: str, url: str, headers: dict, body: str | None, keep: int) -> dict:
+    t0 = time.time()
+    req = urllib.request.Request(url, data=body.encode() if body else None,
+                                 headers={"User-Agent": UA, "Accept-Encoding": "gzip", **headers},
+                                 method="POST" if body else "GET")
+    info: dict = {"url": url}
+    try:
+        with urllib.request.urlopen(req, timeout=90) as r:
+            raw = r.read(64 << 20)
+            info.update(status=r.status, bytes=len(raw), last_modified=r.headers.get("Last-Modified"))
+        if keep == 0:
+            data = raw
+        else:
+            data = raw
+            if raw[:2] == b"\x1f\x8b":
+                data = gzip.GzipFile(fileobj=io.BytesIO(raw)).read(keep)
+                info["decompressed_kept"] = len(data)
+            data = data[:keep]
+        with open(os.path.join(dest, name), "wb") as f:
+            f.write(data)
+        info["kept"] = len(data)
+    except urllib.error.HTTPError as e:
+        info.update(status=e.code, error_body=e.read(400).decode("utf-8", "replace"))
+    except Exception as e:  # noqa: BLE001
+        info["error"] = f"{type(e).__name__}: {e}"[:300]
+    info["seconds"] = round(time.time() - t0, 2)
+    return info
+
+
 def fetch(url: str, headers: dict, body: str | None) -> dict:
     t0 = time.time()
     req = urllib.request.Request(url, data=body.encode() if body else None,
@@ -117,6 +190,15 @@ def main() -> int:
     dest = sys.argv[1] if len(sys.argv) > 1 else "probe"
     second = len(sys.argv) > 2 and sys.argv[2] == "2"
     os.makedirs(dest, exist_ok=True)
+    if len(sys.argv) > 2 and sys.argv[2] == "3":
+        results = {name: sample(dest, name, url, h, b, keep) for name, url, h, b, keep in SAMPLES}
+        results["_time_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        with open(os.path.join(dest, "samples.json"), "w") as f:
+            json.dump(results, f, indent=1)
+        for k, v in results.items():
+            if isinstance(v, dict):
+                print(k, v.get("status"), v.get("error", ""), v.get("bytes"), v.get("kept"))
+        return 0
     if second:
         SAMPLE = 6000
         results = {name: fetch(url, h, b) for name, url, h, b in SOURCES_2}
