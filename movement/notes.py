@@ -65,10 +65,41 @@ def render_sea(run: dict) -> str:
     ])
 
 
+def render_transit(run: dict) -> str:
+    s = run["summary"]
+    kinds = ", ".join(f"{k} {v:.0%}" for k, v in run.get("kind_share", {}).items())
+    missing = run.get("buckets_missing", [])
+    return "\n".join([
+        f"**Transit, {run['date']} (UTC).** Source: public GTFS Realtime vehicle feeds that need no key, "
+        "listed in the Transitland Atlas.",
+        "",
+        f"- Sweeps: {run['sweeps']} of 48 half-hours"
+        + (f" (missing {', '.join(missing[:12])}{'...' if len(missing) > 12 else ''})" if missing else ""),
+        f"- Feeds answering: {run['feeds_ok_mean']:.0f} of {run['feeds']} on average",
+        f"- Vehicles reporting per sweep (last 10 minutes): mean {run['vehicles_per_sweep']['mean']:,.0f}, "
+        f"range {run['vehicles_per_sweep']['min']:,} to {run['vehicles_per_sweep']['max']:,}",
+        f"- Peak: {s['vehicles_peak']:,} in the half-hour from {s['vehicles_peak_utc']} UTC",
+        f"- Average per half-hour: {s['bus_mean']:,.0f} buses, {s['tram_mean']:,.0f} trams, "
+        f"{s['metro_mean']:,.0f} metro, {s['rail_mean']:,.0f} trains, {s['ferry_mean']:,.0f} ferries",
+        f"- Vehicle kinds across sweeps: {kinds}",
+        f"- Public track rows: {run['public_rows']:,} from {run['public_vehicles']:,} vehicles (open-licence feeds only)",
+        "",
+        "Assets: `tracks-open` (one row per vehicle per sweep, open-licence feeds only), `grid` (H3 resolution 4, "
+        "half-hour sums from every usable feed), `coverage` (H3 resolution 3), `web` (map frames), `run`. "
+        "The `transit-<date>T<HHMM>-*` files are the individual sweeps.",
+        "",
+        "Feeds with no recorded licence, or one that allows derived products but not redistribution, are counted "
+        "in the grid and never published as positions. Derived data: ODbL 1.0, with each open feed's attribution "
+        "in the run file.",
+        "",
+    ])
+
+
 def main() -> int:
     with open(sys.argv[1]) as f:
         run = json.load(f)
-    sys.stdout.write(render_sea(run) if run.get("mode") == "sea" else render(run))
+    r = {"sea": render_sea, "transit": render_transit}.get(run.get("mode"), render)
+    sys.stdout.write(r(run))
     return 0
 
 

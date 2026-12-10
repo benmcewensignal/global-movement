@@ -1,0 +1,57 @@
+name: sweep-transit
+
+# Every half hour: one snapshot of every public GTFS Realtime vehicle feed that
+# needs no key (about 690, listed from the Transitland Atlas in
+# movement/data/transit_feeds.json), saved as three small files on the day's
+# release, transit-YYYY-MM-DD. Vehicle kinds come from the routes map that
+# daily-transit keeps on the transit-meta release.
+
+on:
+  schedule:
+    - cron: "12,42 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: sweep-transit
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install .
+
+      - name: Routes map
+        run: |
+          gh release download transit-meta --repo "$GITHUB_REPOSITORY" -p routes.json.gz -D meta \
+            || echo "no routes map yet: vehicle kinds will be unknown"
+
+      - name: Sweep
+        run: python -m movement transit-sweep --out chunk --routes meta/routes.json.gz > summary.json
+
+      - name: Upload to the day's release
+        run: |
+          RUN=$(ls chunk/*-run.json)
+          D=$(basename "$RUN" | sed -E 's/^transit-([0-9]{4}-[0-9]{2}-[0-9]{2})T.*/\1/')
+          TAG="transit-$D"
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease \
+              --title "Transit $D (sweeps in progress)" \
+              --notes "Half-hourly sweeps for $D UTC. The merged day files are added after midnight." || true
+          fi
+          gh release upload "$TAG" chunk/* --repo "$GITHUB_REPOSITORY" --clobber
+          { echo '```json'; cat summary.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

@@ -35,8 +35,8 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
-from movement import frames, grid, sea, store, trips
-from movement.adapters import adsblol_history, openwaters_ais
+from movement import frames, grid, sea, store, transit, transit_routes, trips
+from movement.adapters import adsblol_history, gtfs_rt, openwaters_ais
 
 log = logging.getLogger("movement")
 
@@ -177,15 +177,16 @@ def _dedupe_tracks(t: pa.Table) -> pa.Table:
 
 
 def sea_attribution(runs: list[dict]) -> str:
-    prefix = "Open Waters AIS (https://openwaters.io/ais/). "
+    """One credit line from the per-feed attributions Open Waters returns."""
+    base = "Open Waters AIS (https://openwaters.io/ais/)"
     credits: dict[str, str] = {}
     for r in runs:
         for k, v in (r.get("attribution") or {}).items():
-            credits[k] = v[len(prefix):] if v.startswith(prefix) else v
+            credits[k] = v[len(base):].lstrip(". ").strip() if v.startswith(base) else v.strip()
     parts = [v for k, v in sorted(credits.items()) if v and k != "station"]
     if "station" in credits:
         parts.append("Volunteer receivers, ODbL 1.0")
-    return prefix + " ".join(p if p.endswith(".") else p + "." for p in parts)
+    return base + ". " + " ".join(p if p.endswith(".") else p + "." for p in parts)
 
 
 def sea_day(args) -> dict:
@@ -241,6 +242,98 @@ def sea_day(args) -> dict:
     }
 
 
+def transit_sweep(args) -> dict:
+    feeds = gtfs_rt.load_feeds()
+    if args.limit:
+        feeds = feeds[: args.limit]
+    meta = {f["id"]: f for f in feeds}
+    routes = transit_routes.load(args.routes).get("feeds", {})
+    obs, stats = gtfs_rt.sweep(feeds, workers=args.workers)
+    when = dt.datetime.strptime(stats["sweep_ts"], "%Y-%m-%dT%H:%M:%SZ")
+    stem = os.path.join(args.out, f"transit-{when:%Y-%m-%dT%H%M}")
+    os.makedirs(args.out, exist_ok=True)
+    public = transit.public_tracks(obs, routes, meta)
+    _write(public, f"{stem}-tracks-open.parquet")
+    g = transit.sweep_grid(obs, routes, meta)
+    _write(g, f"{stem}-grid.parquet")
+    by_lic: dict[str, int] = {}
+    for f, n in zip(*np.unique(np.array(obs.column("feed").to_pylist(), dtype=object), return_counts=True)) \
+            if obs.num_rows else []:
+        lic = meta[f]["licence"]
+        by_lic[lic] = by_lic.get(lic, 0) + int(n)
+    stats.update({
+        "by_licence": by_lic,
+        "by_kind": transit.kind_counts(obs, routes, meta),
+        "routes_map_feeds": len(routes),
+        "public_rows": public.num_rows,
+        "grid_cells": g.num_rows,
+        "attribution": sorted({meta[f]["attribution"] for f in set(obs.column("feed").to_pylist())
+                               if meta[f]["licence"] == "open"}),
+    })
+    with open(f"{stem}-run.json", "w") as f:
+        json.dump(stats, f, indent=0, ensure_ascii=False)
+    return {k: v for k, v in stats.items() if k not in ("per_feed", "attribution")}
+
+
+def transit_routes_cmd(args) -> dict:
+    run = None
+    if args.sweep_run and os.path.exists(args.sweep_run):
+        with open(args.sweep_run) as f:
+            run = json.load(f)
+    doc, stats = transit_routes.build(gtfs_rt.load_feeds(), transit_routes.load(args.previous), run,
+                                      workers=args.workers, budget_s=args.budget)
+    os.makedirs(args.out, exist_ok=True)
+    transit_routes.save(doc, os.path.join(args.out, "routes.json.gz"))
+    return stats
+
+
+def transit_day(args) -> dict:
+    day = args.date
+    prefix = f"transit-{day.isoformat()}T"
+    names = sorted(n for n in os.listdir(args.chunks) if n.startswith(prefix))
+    grids = [pq.read_table(os.path.join(args.chunks, n)) for n in names if n.endswith("-grid.parquet")]
+    tracks = [pq.read_table(os.path.join(args.chunks, n)) for n in names if n.endswith("-tracks-open.parquet")]
+    runs = []
+    for n in names:
+        if n.endswith("-run.json"):
+            with open(os.path.join(args.chunks, n)) as f:
+                runs.append(json.load(f))
+    if not grids:
+        raise SystemExit(f"no sweeps for {day} in {args.chunks}")
+    g = transit.day_grid(pa.concat_tables(grids))
+    _write(g, store.path(args.out, "grid", "transit", day))
+    cov = transit.day_coverage(g, day)
+    _write(cov, store.path(args.out, "coverage", "transit", day))
+    t = _dedupe_tracks(pa.concat_tables(tracks)) if tracks else transit.TRACKS_TRANSIT.empty_table()
+    _write(t, store.path(args.out, "tracks", "transit", day))
+    credits = sorted({a for r in runs for a in r.get("attribution", [])})
+    attribution = ("Transit feeds listed in the Transitland Atlas. Open-licence feeds: " + "; ".join(credits[:40])
+                   + (f"; and {len(credits) - 40} more" if len(credits) > 40 else "") + ".")
+    web = frames.export_transit(g, cov, day, attribution)
+    with open(store.path(args.out, "web", "transit", day, "json"), "w") as f:
+        json.dump(web, f, separators=(",", ":"))
+    vehicles = [r["vehicles"] for r in runs]
+    buckets = sorted({r["sweep_ts"][11:13] + (":00" if int(r["sweep_ts"][14:16]) < 30 else ":30") for r in runs})
+    kinds: dict[str, int] = {}
+    for r in runs:
+        for k, n in r.get("by_kind", {}).items():
+            kinds[k] = kinds.get(k, 0) + n
+    return {
+        "date": day.isoformat(), "mode": "transit", "sweeps": len(runs),
+        "buckets_missing": [f"{h:02d}:{m:02d}" for h in range(24) for m in (0, 30)
+                            if f"{h:02d}:{m:02d}" not in buckets],
+        "vehicles_per_sweep": {"mean": round(float(np.mean(vehicles)), 1) if vehicles else 0,
+                               "min": min(vehicles, default=0), "max": max(vehicles, default=0)},
+        "kind_share": {k: round(n / max(1, sum(kinds.values())), 3) for k, n in
+                       sorted(kinds.items(), key=lambda kv: -kv[1])},
+        "feeds_ok_mean": round(float(np.mean([r["feeds_ok"] for r in runs])), 1) if runs else 0,
+        "feeds": runs[-1]["feeds"] if runs else 0,
+        "public_rows": t.num_rows, "public_vehicles": transit.unique_vehicles(t),
+        "grid_rows": g.num_rows, "coverage_cells": cov.num_rows,
+        "attribution": attribution, "summary": web["summary"],
+    }
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="movement")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -282,6 +375,27 @@ def main(argv=None) -> int:
     sy.add_argument("--chunks", default="chunks")
     sy.add_argument("--out", default="out")
     sy.set_defaults(fn=sea_day)
+
+    ts_ = sub.add_parser("transit-sweep", help="one snapshot of every keyless GTFS Realtime vehicle feed")
+    ts_.add_argument("--out", default="chunks")
+    ts_.add_argument("--routes", help="routes.json.gz from transit-routes")
+    ts_.add_argument("--workers", type=int, default=24)
+    ts_.add_argument("--limit", type=int, default=None, help="only the first N feeds (testing)")
+    ts_.set_defaults(fn=transit_sweep)
+
+    tr = sub.add_parser("transit-routes", help="build the route-type map from the feeds' timetables")
+    tr.add_argument("--previous", help="the last routes.json.gz, kept for timetables that fail")
+    tr.add_argument("--sweep-run", help="a recent transit sweep's run.json, to find feeds that need trip maps")
+    tr.add_argument("--out", default="meta")
+    tr.add_argument("--workers", type=int, default=8)
+    tr.add_argument("--budget", type=int, default=2400, help="seconds before skipping remaining timetables")
+    tr.set_defaults(fn=transit_routes_cmd)
+
+    td = sub.add_parser("transit-day", help="merge a day's transit sweeps")
+    td.add_argument("--date", type=_date, required=True)
+    td.add_argument("--chunks", default="chunks")
+    td.add_argument("--out", default="out")
+    td.set_defaults(fn=transit_day)
 
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")

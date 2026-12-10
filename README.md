@@ -1,7 +1,7 @@
 # global-movement
 
-One grid for movement across transport modes. Air and sea are running; rail
-and roads plug into the same pipeline as further adapters.
+One grid for movement across transport modes. Air, sea and public transit
+are running; roads plug into the same pipeline as a further adapter.
 
 ## What runs today: air
 
@@ -54,6 +54,36 @@ its latest report, which sets what may be done with it:
 Open Waters is free for personal use; commercial use needs a paid plan or a
 contributed receiver. This is AIS from shore receivers only, so the open
 ocean far from land is mostly empty.
+
+## What runs today: transit
+
+Every half hour (at :12 and :42) a GitHub Action reads every public GTFS
+Realtime vehicle-position feed that needs no API key, about 690 of them,
+listed from the [Transitland Atlas](https://github.com/transitland/transitland-atlas)
+in `movement/data/transit_feeds.json` (rebuild with
+`python -m movement.transit_feeds <atlas> movement/data/transit_feeds.json`).
+It keeps vehicles that reported a position in the last 10 minutes and saves
+the sweep to a release named `transit-YYYY-MM-DD`; after midnight the day's
+sweeps are merged into the same layers as sea. Finland's national train
+positions (Digitraffic, freight included) are added by hand.
+
+A vehicle's kind (train, metro, tram, bus, ferry) comes from the route_type of
+its route in the feed's timetable. A daily job downloads the timetables and
+keeps a routes map on the `transit-meta` release.
+
+Each feed keeps the licence the Atlas records for it:
+
+- **Open** (a known open licence such as CC BY, ODbL, Etalab or NLOD, or
+  redistribution explicitly allowed): positions published in `tracks-open`
+  with the feed's attribution, and counted in `grid`.
+- **Counts** (derived products allowed but redistribution not stated, or no
+  licence recorded): counted in `grid`, positions never published.
+- **Restricted** (derived products or redistribution not allowed): not used.
+
+Coverage is whatever cities and countries publish open feeds: strong in
+France, the Netherlands, Norway, Japan and parts of North America and
+Australia, thin or absent elsewhere. Freight rail is almost entirely missing
+from open real-time data; Finland is the exception here.
 
 ## Design
 
@@ -135,7 +165,8 @@ as aggregate counts.
 
 1. **Air** (adsb.lol history), running.
 2. **Sea** (Open Waters AIS, half-hourly sweeps), running.
-3. **Rail and transit**: GTFS Realtime feeds via Transitland, country by country.
+3. **Rail and transit** (keyless GTFS Realtime feeds via the Transitland Atlas, half-hourly sweeps), running.
+   Next: feeds that need a free key (UK Bus Open Data, Network Rail, Trafiklab, Swiss open data).
 4. **Roads**: TomTom segment speeds for chosen corridors, entering as flow cells.
 5. **Derived**: baselines per cell and hour of week, anomaly flags, a
    cross-modal freight index.

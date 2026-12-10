@@ -1,0 +1,102 @@
+name: daily-transit
+
+# After midnight UTC: merge yesterday's half-hourly transit sweeps into the
+# day's files on the transit-YYYY-MM-DD release, then rebuild the routes map
+# (route_type for every route in the feeds' timetables) on transit-meta.
+# Can be run by hand for any date, or with date 'none' to rebuild the map only.
+
+on:
+  schedule:
+    - cron: "7 1 * * *"
+  workflow_dispatch:
+    inputs:
+      date:
+        description: "UTC date to merge, YYYY-MM-DD, 'yesterday' or 'none'"
+        required: false
+        default: "yesterday"
+      routes:
+        description: "Also rebuild the routes map"
+        required: false
+        type: boolean
+        default: true
+
+concurrency:
+  group: daily-transit
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  merge:
+    if: ${{ inputs.date != 'none' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      IN: ${{ inputs.date || 'yesterday' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install .
+
+      - name: Merge and publish
+        run: |
+          if [ "$IN" = "yesterday" ]; then D=$(date -u -d yesterday +%F); else D=$(date -u -d "$IN" +%F); fi
+          TAG="transit-$D"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p "transit-${D}T*" -D chunks
+          python -m movement transit-day --date "$D" --chunks chunks --out out > run.json
+          mkdir -p assets
+          cp "out/tracks/transit/$D.parquet"   "assets/transit-$D-tracks-open.parquet"
+          cp "out/grid/transit/$D.parquet"     "assets/transit-$D-grid.parquet"
+          cp "out/coverage/transit/$D.parquet" "assets/transit-$D-coverage.parquet"
+          cp "out/web/transit/$D.json"         "assets/transit-$D-web.json"
+          cp run.json                          "assets/transit-$D-run.json"
+          python -m movement.notes run.json > notes.md
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+          gh release upload "$TAG" assets/* --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "Transit $D" --notes-file notes.md --prerelease=false
+
+  routes:
+    if: ${{ github.event_name == 'schedule' || inputs.routes }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install .
+
+      - name: Previous map and a recent sweep
+        run: |
+          gh release download transit-meta --repo "$GITHUB_REPOSITORY" -p routes.json.gz -D prev || true
+          TAG=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" --jq '[.[] | select(.tag_name | startswith("transit-2"))][0].tag_name')
+          if [ -n "$TAG" ]; then
+            NAME=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '[.assets[].name | select(test("T[0-9]{4}-run.json$"))] | sort | last')
+            [ -n "$NAME" ] && gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p "$NAME" -O sweep-run.json || true
+          fi
+
+      - name: Build routes map
+        run: python -m movement transit-routes --previous prev/routes.json.gz --sweep-run sweep-run.json --out meta > routes-stats.json
+
+      - name: Publish routes map
+        run: |
+          if ! gh release view transit-meta --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create transit-meta --repo "$GITHUB_REPOSITORY" --prerelease --title "Transit routes map" \
+              --notes "route_type for every route in the timetables linked to the transit feeds. Used by sweep-transit; rebuilt daily by daily-transit."
+          fi
+          gh release upload transit-meta meta/routes.json.gz routes-stats.json --repo "$GITHUB_REPOSITORY" --clobber
+          { echo '```json'; head -c 4000 routes-stats.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

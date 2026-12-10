@@ -192,3 +192,48 @@ def export_sea(grid_table: pa.Table, coverage: pa.Table, day: dt.date, attributi
         "series": series,
         **frame_payload(grid_table, coverage, res, bucket_min, primary="entity_minutes", secondary="large_minutes"),
     }
+
+
+def transit_summary(grid_table: pa.Table, coverage: pa.Table) -> tuple[dict, dict]:
+    kinds = ("rail", "metro", "tram", "bus", "ferry")
+    sums = ", ".join(f"sum({k}_minutes) / any_value(bucket_min) AS {k}" for k in kinds)
+    per = _q(f"""
+        SELECT ts, sum(entity_minutes) / any_value(bucket_min) AS vehicles,
+               sum(moving_minutes) / any_value(bucket_min) AS moving, {sums}
+        FROM g GROUP BY ts ORDER BY ts
+    """, g=grid_table)
+    v = per.column("vehicles").to_numpy()
+    times = [t.strftime("%H:%M") for t in per.column("ts").to_pylist()]
+    cov_cells = coverage.column("cell").to_numpy()
+    cov_km2 = float(sum(h3i.cell_area(int(c), unit="km^2") for c in cov_cells))
+    mean = lambda k: round(float(per.column(k).to_numpy().mean()), 1) if per.num_rows else 0.0  # noqa: E731
+    i_peak = int(np.argmax(v)) if len(v) else 0
+    s = {
+        "buckets": int(per.num_rows),
+        "vehicles_mean": mean("vehicles"),
+        "vehicles_peak": int(round(v[i_peak])) if len(v) else 0,
+        "vehicles_peak_utc": times[i_peak] if times else None,
+        "moving_mean": mean("moving"),
+        **{f"{k}_mean": mean(k) for k in kinds},
+        "coverage_cells_res3": int(len(cov_cells)),
+        "coverage_km2": round(cov_km2),
+        "coverage_share_of_earth": round(cov_km2 / EARTH_KM2, 4),
+    }
+    series = {"time": times, **{k: [round(float(x), 1) for x in per.column(k).to_numpy()]
+                                 for k in ("vehicles", "rail", "metro", "tram", "bus")}}
+    return s, series
+
+
+def export_transit(grid_table: pa.Table, coverage: pa.Table, day: dt.date, attribution: str,
+                   res: int = WEB_RES, bucket_min: int = WEB_BUCKET_MIN) -> dict:
+    s, series = transit_summary(grid_table, coverage)
+    return {
+        "version": 1,
+        "date": day.isoformat(),
+        "mode": "transit",
+        "source": "gtfs-rt",
+        "license": attribution,
+        "summary": s,
+        "series": series,
+        **frame_payload(grid_table, coverage, res, bucket_min, primary="entity_minutes", secondary="large_minutes"),
+    }

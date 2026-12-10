@@ -184,3 +184,12 @@ def test_sea_day_end_to_end(tmp_path):
         assert os.path.exists(out / f"{layer}/sea/2026-12-10.parquet")
     web = json.loads((out / "web/sea/2026-12-10.json").read_text())
     assert web["summary"]["vessels_mean"] == 3.0
+
+
+def test_attribution_line():
+    base = "Open Waters AIS (https://openwaters.io/ais/)"
+    line = cli.sea_attribution([{"attribution": {
+        "aishub": f"{base}. AISHub (https://www.aishub.net)", "udp": base, "mmsi": base, "station": base,
+        "digitraffic": f"{base}. Source: Fintraffic / digitraffic.fi, license CC 4.0 BY"}}])
+    assert line == (f"{base}. AISHub (https://www.aishub.net). Source: Fintraffic / digitraffic.fi, "
+                    "license CC 4.0 BY. Volunteer receivers, ODbL 1.0.")
