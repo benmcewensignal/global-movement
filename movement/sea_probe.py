@@ -130,6 +130,37 @@ def probe_openwaters(out: dict, samples: dict):
     out["openwaters"] = res
 
 
+def probe_openwaters_api(out: dict, samples: dict, outdir: str):
+    import os
+    import urllib.error
+    res = {}
+
+    def fetch(label, url, keep=False):
+        req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Encoding": "gzip"})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                raw = r.read()
+                if r.headers.get("Content-Encoding") == "gzip":
+                    raw = gzip.decompress(raw)
+                res[label] = {"status": r.status, "bytes": len(raw), "head": raw[:600].decode(errors="replace")}
+                if keep:
+                    with open(os.path.join(outdir, f"{label}.json"), "wb") as f:
+                        f.write(raw)
+        except urllib.error.HTTPError as e:
+            res[label] = {"status": e.code, "body": e.read()[:1500].decode(errors="replace")}
+        except Exception as e:
+            res[label] = {"error": f"{type(e).__name__}: {e}"}
+
+    fetch("openapi", "https://ais.openwaters.io/openapi.json", keep=True)
+    fetch("vessels_plain", "https://ais.openwaters.io/v1/vessels")
+    fetch("vessels_bbox_small", "https://ais.openwaters.io/v1/vessels?bbox=55,5,60,10", keep=True)
+    fetch("vessels_bbox_400", "https://ais.openwaters.io/v1/vessels?bbox=40,-10,60,10")
+    fetch("vessels_bbox_world", "https://ais.openwaters.io/v1/vessels?bbox=-90,-180,90,180")
+    fetch("vessels_limit", "https://ais.openwaters.io/v1/vessels?limit=5")
+    fetch("coverage_tiles", "https://ais.openwaters.io/v1/coverage/tiles.json")
+    out["openwaters_api"] = res
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="probe")
@@ -138,9 +169,12 @@ def main():
     import os
     os.makedirs(a.out, exist_ok=True)
     out, samples = {"time_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, {}
-    for name, fn in [("digitraffic", lambda: probe_digitraffic(out, samples)),
-                     ("kystverket", lambda: probe_kystverket(out, samples, a.seconds)),
-                     ("openwaters", lambda: probe_openwaters(out, samples))]:
+    probes = [("openwaters_api", lambda: probe_openwaters_api(out, samples, a.out))]
+    if a.seconds > 0:
+        probes += [("digitraffic", lambda: probe_digitraffic(out, samples)),
+                   ("kystverket", lambda: probe_kystverket(out, samples, a.seconds)),
+                   ("openwaters", lambda: probe_openwaters(out, samples))]
+    for name, fn in probes:
         try:
             fn()
         except Exception as e:

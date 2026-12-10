@@ -31,4 +31,4 @@ jobs:
       - name: Publish results
         run: |
           gh release view probe-sea >/dev/null 2>&1 || gh release create probe-sea --title "Probe: sea sources" --notes "Diagnostic output, safe to delete." --prerelease
-          gh release upload probe-sea probe/summary.json probe/samples.json --clobber
+          gh release upload probe-sea probe/*.json --clobber
