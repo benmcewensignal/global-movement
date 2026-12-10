@@ -43,6 +43,8 @@ EXTRA_FEEDS = [
     },
 ]
 HEADERS = {"api.entur.io": {"ET-Client-Name": "benmcewensignal-globalmovement"}}
+# Feeds that carry one kind of vehicle but whose vehicles can't be matched to a timetable.
+DEFAULT_ROUTE_TYPE = {"f-cercanías~renfe~rt": 2}
 
 
 def licence_class(lic: dict) -> str:
@@ -96,6 +98,7 @@ def build(atlas_dir: str) -> list[dict]:
             "licence_url": lic.get("url"), "attribution": attribution,
             "headers": HEADERS.get(urlparse(url).netloc, {}),
             "static": static_urls, "operators": ops[:12],
+            **({"default_route_type": DEFAULT_ROUTE_TYPE[fid]} if fid in DEFAULT_ROUTE_TYPE else {}),
         })
     return out + EXTRA_FEEDS
 

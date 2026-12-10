@@ -3297,7 +3297,8 @@
 ],
 "operators": [
 "Renfe Cercanias"
-]
+],
+"default_route_type": 2
 },
 {
 "id": "f-cgcta~mo~us~rt",

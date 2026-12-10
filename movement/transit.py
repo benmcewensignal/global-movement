@@ -64,10 +64,29 @@ def kind(route_type) -> str:
     return "other"
 
 
+def feed_default(feed: dict | None, entry: dict | None, share: float = 0.9):
+    """route_type to assume when a vehicle's route can't be matched: the feed's
+    stated default (a rail-only feed, say), else the timetable's dominant kind
+    when at least `share` of its routes are of that kind."""
+    if feed and feed.get("default_route_type") is not None:
+        return feed["default_route_type"]
+    types = list(((entry or {}).get("routes") or {}).values())
+    if not types:
+        return None
+    kinds: dict[str, list] = {}
+    for t in types:
+        kinds.setdefault(kind(t), []).append(t)
+    top, members = max(kinds.items(), key=lambda kv: len(kv[1]))
+    if top in ("unknown", "other") or len(members) < share * len(types):
+        return None
+    return max(set(members), key=members.count)
+
+
 def route_types(obs: pa.Table, routes: dict, feeds: dict) -> list:
     """route_type for each observation: the timetable's route, else the trip's
-    route, else the feed's default (e.g. a rail-only feed), else None."""
+    route, else the feed's default (see feed_default), else None."""
     out = []
+    defaults: dict[str, object] = {}
     for feed, rid, tid in zip(obs.column("feed").to_pylist(), obs.column("route_id").to_pylist(),
                               obs.column("trip_id").to_pylist()):
         m = routes.get(feed) or {}
@@ -79,7 +98,9 @@ def route_types(obs: pa.Table, routes: dict, feeds: dict) -> list:
             if r2 is not None:
                 rt = (m.get("routes") or {}).get(r2)
         if rt is None:
-            rt = (feeds.get(feed) or {}).get("default_route_type")
+            if feed not in defaults:
+                defaults[feed] = feed_default(feeds.get(feed), m)
+            rt = defaults[feed]
         out.append(rt)
     return out
 

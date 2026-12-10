@@ -101,7 +101,18 @@ def test_route_type_resolution():
         {"feed": "rail1", "vehicle_id": "3", "lat": 60, "lon": 25},
         {"feed": "cnt1", "vehicle_id": "4", "lat": 40, "lon": -74, "route_id": "nope"},
     ])
-    assert transit.route_types(o, ROUTES, FEEDS) == [3, 0, 2, None]
+    # the last vehicle's route is unknown, but cnt1's timetable is all buses
+    assert transit.route_types(o, ROUTES, FEEDS) == [3, 0, 2, 3]
+
+
+def test_feed_default_from_dominant_kind():
+    bus_only = {"routes": {str(i): 3 for i in range(19)} | {"x": 0}}      # 95% buses
+    mixed = {"routes": {"a": 3, "b": 3, "c": 0, "d": 0}}
+    assert transit.feed_default(None, bus_only) == 3
+    assert transit.feed_default(None, mixed) is None
+    assert transit.feed_default({"default_route_type": 2}, mixed) == 2
+    o = obs([{"feed": "cnt1", "vehicle_id": "9", "lat": 40, "lon": -74, "route_id": "unmatched"}])
+    assert transit.route_types(o, {"cnt1": bus_only}, FEEDS) == [3]
 
 
 def test_public_tracks_and_grid():
