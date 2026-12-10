@@ -84,6 +84,23 @@ def route_types(obs: pa.Table, routes: dict, feeds: dict) -> list:
     return out
 
 
+def place_at_stops(obs: pa.Table, routes: dict) -> pa.Table:
+    """Give stop-only vehicles their stop's coordinates from the timetable,
+    flag them (at_stop), and drop any that cannot be placed."""
+    lat = obs.column("lat").to_pylist()
+    lon = obs.column("lon").to_pylist()
+    at_stop = [False] * obs.num_rows
+    for i, (feed, stop) in enumerate(zip(obs.column("feed").to_pylist(), obs.column("stop_id").to_pylist())):
+        if lat[i] is None and stop is not None:
+            xy = ((routes.get(feed) or {}).get("stops") or {}).get(stop)
+            if xy:
+                lat[i], lon[i], at_stop[i] = xy[0], xy[1], True
+    out = obs.set_column(obs.schema.get_field_index("lat"), "lat", pa.array(lat, pa.float32()))
+    out = out.set_column(out.schema.get_field_index("lon"), "lon", pa.array(lon, pa.float32()))
+    out = out.append_column("at_stop", pa.array(at_stop))
+    return out.filter(pc.is_valid(out.column("lat")))
+
+
 def _dict(values, index=pa.int32()) -> pa.DictionaryArray:
     return pa.array(values, pa.string()).dictionary_encode().cast(pa.dictionary(index, pa.string()))
 
@@ -113,7 +130,7 @@ def obs_to_tracks(obs: pa.Table, rtypes: list) -> pa.Table:
         "speed_mps": obs.column("speed_mps"),
         "heading_deg": obs.column("bearing"),
         "moving": pa.array(np.where(np.isnan(speed), False, speed >= MOVING_MPS)),
-        "interpolated": pa.array(np.zeros(n, bool)),
+        "interpolated": obs.column("at_stop") if "at_stop" in obs.column_names else pa.array(np.zeros(n, bool)),
         "source": pa.DictionaryArray.from_arrays(pa.array(np.zeros(n, np.int8)), pa.array(["gtfs-rt"])),
         "feed": _dict(obs.column("feed").to_pylist(), pa.int16()),
         "kind": _dict([kind(t) for t in rtypes], pa.int8()),

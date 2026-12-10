@@ -55,15 +55,15 @@ def _rows(z: zipfile.ZipFile, member: str):
         yield from csv.DictReader(text)
 
 
-def read_timetable(url: str, want_trips: bool) -> dict:
+def read_timetable(url: str, want_trips: bool, want_stops: bool = False) -> dict:
     path = _download(url)
     try:
-        return _read(path, want_trips)
+        return _read(path, want_trips, want_stops)
     finally:
         os.unlink(path)
 
 
-def _read(path: str, want_trips: bool) -> dict:
+def _read(path: str, want_trips: bool, want_stops: bool = False) -> dict:
     with zipfile.ZipFile(path) as z:
         routes = {}
         m = _member(z, "routes.txt")
@@ -80,7 +80,15 @@ def _read(path: str, want_trips: bool) -> dict:
                 tid, rid = (r.get("trip_id") or "").strip(), (r.get("route_id") or "").strip()
                 if tid and rid:
                     trips[tid] = rid
-    return {"routes": routes, "trips": trips}
+        stops = {}
+        if want_stops and (m := _member(z, "stops.txt")):
+            for r in _rows(z, m):
+                sid = (r.get("stop_id") or "").strip()
+                try:
+                    stops[sid] = [round(float(r["stop_lat"]), 5), round(float(r["stop_lon"]), 5)]
+                except (KeyError, TypeError, ValueError):
+                    continue
+    return {"routes": routes, "trips": trips, "stops": stops}
 
 
 def feeds_needing_trips(run: dict | None) -> set[str]:
@@ -91,23 +99,32 @@ def feeds_needing_trips(run: dict | None) -> set[str]:
             if s.get("vehicles") and s.get("with_route", 0) < 0.5 * s["vehicles"] <= s.get("with_trip", 0)}
 
 
+def feeds_needing_stops(run: dict | None) -> set[str]:
+    """Feeds whose vehicles mostly give a stop instead of a position."""
+    if not run:
+        return set()
+    return {s["id"] for s in run.get("per_feed", []) if s.get("stop_only", 0) > s.get("vehicles", 0)}
+
+
 def build(feeds: list[dict], previous: dict | None = None, run: dict | None = None,
           workers: int = 8, budget_s: int = 2400) -> tuple[dict, dict]:
     need_trips = feeds_needing_trips(run)
-    urls: dict[str, bool] = {}
+    need_stops = feeds_needing_stops(run)
+    urls: dict[str, tuple[bool, bool]] = {}
     for f in feeds:
         for u in f.get("static", []):
-            urls[u] = urls.get(u, False) or f["id"] in need_trips
+            t, st = urls.get(u, (False, False))
+            urls[u] = (t or f["id"] in need_trips, st or f["id"] in need_stops)
     t0 = time.time()
     tables: dict[str, dict] = {}
     errors: dict[str, str] = {}
 
     def job(item):
-        url, want = item
+        url, (want_trips, want_stops) = item
         if time.time() - t0 > budget_s:
             return url, None, "skipped: time budget"
         try:
-            return url, read_timetable(url, want), None
+            return url, read_timetable(url, want_trips, want_stops), None
         except Exception as e:  # noqa: BLE001
             return url, None, type(e).__name__ + (f": {e}"[:100] if str(e) else "")
 
@@ -121,7 +138,7 @@ def build(feeds: list[dict], previous: dict | None = None, run: dict | None = No
     out: dict[str, dict] = {}
     prev = (previous or {}).get("feeds", {})
     for f in feeds:
-        routes, trips, ok = {}, {}, False
+        routes, trips, stops, ok = {}, {}, {}, False
         for u in f.get("static", []):
             if u in tables:
                 ok = True
@@ -129,13 +146,17 @@ def build(feeds: list[dict], previous: dict | None = None, run: dict | None = No
                     routes.setdefault(k, v)
                 for k, v in tables[u]["trips"].items():
                     trips.setdefault(k, v)
+                if f["id"] in need_stops:
+                    for k, v in tables[u].get("stops", {}).items():
+                        stops.setdefault(k, v)
         if not ok and f["id"] in prev:
             out[f["id"]] = prev[f["id"]]
         elif routes:
-            out[f["id"]] = {"routes": routes, **({"trips": trips} if trips else {})}
+            out[f["id"]] = {"routes": routes, **({"trips": trips} if trips else {}), **({"stops": stops} if stops else {})}
     stats = {
         "timetables": len(urls), "downloaded": len(tables), "failed": len(errors),
         "feeds_mapped": len(out), "feeds_with_trip_maps": sum(1 for v in out.values() if v.get("trips")),
+        "feeds_with_stop_maps": sum(1 for v in out.values() if v.get("stops")),
         "routes": sum(len(v["routes"]) for v in out.values()),
         "seconds": round(time.time() - t0),
         "errors": dict(sorted(errors.items())[:60]),

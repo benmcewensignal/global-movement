@@ -35,13 +35,14 @@ OBS = pa.schema([
     pa.field("feed", pa.string(), nullable=False),
     pa.field("vehicle_id", pa.string(), nullable=False),
     pa.field("ts", pa.timestamp("s", tz="UTC"), nullable=False),
-    pa.field("lat", pa.float32(), nullable=False),
-    pa.field("lon", pa.float32(), nullable=False),
+    pa.field("lat", pa.float32()),  # null when the feed gives only a stop (placed later)
+    pa.field("lon", pa.float32()),
     pa.field("bearing", pa.float32()),
     pa.field("speed_mps", pa.float32()),
     pa.field("route_id", pa.string()),
     pa.field("trip_id", pa.string()),
     pa.field("label", pa.string()),
+    pa.field("stop_id", pa.string()),
 ])
 
 
@@ -75,22 +76,28 @@ def fetch(feed: dict, timeout: int = 30, retries: int = 1) -> bytes:
 
 def parse(blob: bytes, feed_id: str, sweep_ts: int, max_age_s: int = MAX_AGE_S) -> tuple[list[dict], dict]:
     """Vehicles with a position reported within max_age_s of the sweep. A
-    vehicle without its own timestamp takes the feed header's."""
+    vehicle without its own timestamp takes the feed header's. Vehicles that
+    report only the stop they are at or approaching (New York's subway, for
+    one) are kept with a null position and their stop_id, to be placed at the
+    stop by transit.place_at_stops."""
     msg = gtfs_realtime_pb2.FeedMessage()
     msg.ParseFromString(blob)
     header_ts = msg.header.timestamp or 0
-    st = {"entities": len(msg.entity), "no_position": 0, "stale": 0, "future": 0, "with_route": 0,
+    st = {"entities": len(msg.entity), "no_position": 0, "stop_only": 0, "stale": 0, "future": 0, "with_route": 0,
           "with_trip": 0, "with_speed": 0, "header_age_s": sweep_ts - header_ts if header_ts else None}
     latest: dict[str, dict] = {}
     for e in msg.entity:
         if not e.HasField("vehicle"):
             continue
         v = e.vehicle
-        if not v.HasField("position"):
-            st["no_position"] += 1
-            continue
-        lat, lon = v.position.latitude, v.position.longitude
-        if not (-90 <= lat <= 90 and -180 <= lon <= 180) or (abs(lat) < 1e-6 and abs(lon) < 1e-6):
+        if v.HasField("position"):
+            lat, lon = v.position.latitude, v.position.longitude
+            if not (-90 <= lat <= 90 and -180 <= lon <= 180) or (abs(lat) < 1e-6 and abs(lon) < 1e-6):
+                st["no_position"] += 1
+                continue
+        elif v.stop_id:
+            lat = lon = None
+        else:
             st["no_position"] += 1
             continue
         ts = v.timestamp or header_ts
@@ -103,16 +110,17 @@ def parse(blob: bytes, feed_id: str, sweep_ts: int, max_age_s: int = MAX_AGE_S) 
         vid = v.vehicle.id or v.vehicle.label or e.id
         rec = {
             "sweep_ts": sweep_ts, "feed": feed_id, "vehicle_id": vid, "ts": int(ts), "lat": lat, "lon": lon,
-            "bearing": v.position.bearing if v.position.HasField("bearing") else None,
-            "speed_mps": v.position.speed if v.position.HasField("speed") else None,
+            "bearing": v.position.bearing if lat is not None and v.position.HasField("bearing") else None,
+            "speed_mps": v.position.speed if lat is not None and v.position.HasField("speed") else None,
             "route_id": v.trip.route_id or None, "trip_id": v.trip.trip_id or None,
-            "label": v.vehicle.label or None,
+            "label": v.vehicle.label or None, "stop_id": v.stop_id or None,
         }
         old = latest.get(vid)
         if old is None or rec["ts"] >= old["ts"]:
             latest[vid] = rec
     recs = list(latest.values())
-    st["vehicles"] = len(recs)
+    st["stop_only"] = sum(1 for r in recs if r["lat"] is None)
+    st["vehicles"] = len(recs) - st["stop_only"]
     st["with_route"] = sum(1 for r in recs if r["route_id"])
     st["with_trip"] = sum(1 for r in recs if r["trip_id"])
     st["with_speed"] = sum(1 for r in recs if r["speed_mps"] is not None)
@@ -163,7 +171,8 @@ def sweep(feeds: list[dict], workers: int = 24, sweep_ts: int | None = None) -> 
         "feeds": len(feeds),
         "feeds_ok": len(ok),
         "feeds_with_vehicles": sum(1 for s in ok if s.get("vehicles")),
-        "vehicles": len(records),
+        "vehicles": sum(1 for r in records if r["lat"] is not None),
+        "stop_only": sum(1 for r in records if r["lat"] is None),
         "bytes": sum(s.get("bytes", 0) for s in per_feed),
         "seconds": round(time.time() - t0, 1),
         "errors": {},

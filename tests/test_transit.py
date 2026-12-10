@@ -35,6 +35,8 @@ def message(vehicles, header_ts=T0):
             vp.trip.route_id = v["route"]
         if "trip" in v:
             vp.trip.trip_id = v["trip"]
+        if "stop" in v:
+            vp.stop_id = v["stop"]
     return m.SerializeToString()
 
 
@@ -57,6 +59,21 @@ def test_parse_filters_and_dedupes():
     assert t.schema == gtfs_rt.OBS and t.num_rows == 2
 
 
+def test_stop_only_vehicles_are_placed_at_their_stop():
+    blob = message([{"id": "s1", "pos": False, "stop": "R16N", "trip": "A1", "ts": T0 - 20},
+                    {"id": "s2", "pos": False, "stop": "NOPE", "ts": T0 - 20},
+                    {"id": "g1", "ts": T0 - 20}])
+    recs, st = gtfs_rt.parse(blob, "nyc", T0)
+    assert (st["vehicles"], st["stop_only"]) == (1, 2)
+    o = gtfs_rt.to_table(recs)
+    placed = transit.place_at_stops(o, {"nyc": {"routes": {}, "stops": {"R16N": [40.7547, -73.9864]}}})
+    rows = {r["vehicle_id"]: r for r in placed.to_pylist()}
+    assert set(rows) == {"s1", "g1"}
+    assert rows["s1"]["at_stop"] and abs(rows["s1"]["lat"] - 40.7547) < 1e-4 and not rows["g1"]["at_stop"]
+    t = transit.obs_to_tracks(placed, [1, 1])
+    assert [r["interpolated"] for r in t.to_pylist()] == [r["at_stop"] for r in placed.to_pylist()]
+
+
 def test_kinds():
     cases = {2: "rail", 109: "rail", 1: "metro", 401: "metro", 0: "tram", 900: "tram", 3: "bus", 700: "bus",
              11: "bus", 4: "ferry", 1200: "ferry", 6: "other", 7: "other", None: "unknown"}
@@ -73,7 +90,8 @@ ROUTES = {"open1": {"routes": {"R1": 0, "R2": 3}, "trips": {"T5": "R1"}}, "cnt1"
 
 def obs(rows, sweep_ts=T0):
     return gtfs_rt.to_table([{"sweep_ts": sweep_ts, "ts": sweep_ts - 10, "bearing": None, "speed_mps": None,
-                              "route_id": None, "trip_id": None, "label": None, **r} for r in rows])
+                              "route_id": None, "trip_id": None, "label": None, "stop_id": None, **r}
+                             for r in rows])
 
 
 def test_route_type_resolution():
@@ -113,6 +131,7 @@ def test_public_tracks_and_grid():
 def timetable_zip(routes, trips) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("gtfs/stops.txt", "stop_id,stop_name,stop_lat,stop_lon\nS1,Stop,52.1,4.2\n")
         z.writestr("gtfs/routes.txt", "﻿route_id,route_type\n" + "".join(f"{a},{b}\n" for a, b in routes))
         z.writestr("gtfs/trips.txt", "route_id,service_id,trip_id\n" + "".join(f"{r},S,{t}\n" for t, r in trips))
     return buf.getvalue()
@@ -130,11 +149,12 @@ def test_routes_map(monkeypatch, tmp_path):
     monkeypatch.setattr(transit_routes, "_download", fake_download)
     feeds = [{"id": "open1", "static": ["http://x/a.zip"]}, {"id": "cnt1", "static": ["http://x/b.zip"]},
              {"id": "gone", "static": ["http://x/missing.zip"]}]
-    run = {"per_feed": [{"id": "open1", "vehicles": 10, "with_route": 1, "with_trip": 9}]}
+    run = {"per_feed": [{"id": "open1", "vehicles": 10, "with_route": 1, "with_trip": 9},
+                        {"id": "cnt1", "vehicles": 0, "stop_only": 5}]}
     previous = {"feeds": {"gone": {"routes": {"Z": 2}}}}
     doc, st = transit_routes.build(feeds, previous, run, workers=2)
     assert doc["feeds"]["open1"] == {"routes": {"R1": 0, "R2": 3}, "trips": {"T5": "R1"}}
-    assert doc["feeds"]["cnt1"] == {"routes": {"B": 700}}
+    assert doc["feeds"]["cnt1"] == {"routes": {"B": 700}, "stops": {"S1": [52.1, 4.2]}}
     assert doc["feeds"]["gone"] == {"routes": {"Z": 2}}       # kept from the previous map
     assert st["downloaded"] == 2 and st["failed"] == 1
     path = tmp_path / "routes.json.gz"

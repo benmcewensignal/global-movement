@@ -249,6 +249,8 @@ def transit_sweep(args) -> dict:
     meta = {f["id"]: f for f in feeds}
     routes = transit_routes.load(args.routes).get("feeds", {})
     obs, stats = gtfs_rt.sweep(feeds, workers=args.workers)
+    obs = transit.place_at_stops(obs, routes)
+    stats.update({"placed_at_stops": int(pc.sum(obs.column("at_stop")).as_py() or 0), "vehicles": obs.num_rows})
     when = dt.datetime.strptime(stats["sweep_ts"], "%Y-%m-%dT%H:%M:%SZ")
     stem = os.path.join(args.out, f"transit-{when:%Y-%m-%dT%H%M}")
     os.makedirs(args.out, exist_ok=True)
