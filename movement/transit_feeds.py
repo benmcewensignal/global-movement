@@ -39,7 +39,7 @@ EXTRA_FEEDS = [
         "licence": "open", "spdx": "CC-BY-4.0",
         "attribution": "Source: Fintraffic / digitraffic.fi, license CC 4.0 BY",
         "headers": {"Digitraffic-User": "global-movement"},
-        "static": [], "default_route_type": 2, "operators": ["Finnish railways (all trains, incl. freight)"],
+        "static": [], "default_route_type": 2, "operators": ["Finnish railways (passenger trains)"],
     },
 ]
 HEADERS = {"api.entur.io": {"ET-Client-Name": "benmcewensignal-globalmovement"}}

@@ -64,12 +64,15 @@ in `movement/data/transit_feeds.json` (rebuild with
 `python -m movement.transit_feeds <atlas> movement/data/transit_feeds.json`).
 It keeps vehicles that reported a position in the last 10 minutes and saves
 the sweep to a release named `transit-YYYY-MM-DD`; after midnight the day's
-sweeps are merged into the same layers as sea. Finland's national train
-positions (Digitraffic, freight included) are added by hand.
+sweeps are merged into the same layers as sea. Finland's passenger train
+positions (Digitraffic) are added by hand.
 
 A vehicle's kind (train, metro, tram, bus, ferry) comes from the route_type of
 its route in the feed's timetable. A daily job downloads the timetables and
-keeps a routes map on the `transit-meta` release.
+keeps a routes map on the `transit-meta` release. When a vehicle's route
+can't be matched but at least 90% of the network's routes are one kind, it
+takes that kind. Feeds that report only the stop a vehicle is at (New York's
+subway) are placed at the stop's coordinates and flagged as interpolated.
 
 Each feed keeps the licence the Atlas records for it:
 
@@ -82,8 +85,8 @@ Each feed keeps the licence the Atlas records for it:
 
 Coverage is whatever cities and countries publish open feeds: strong in
 France, the Netherlands, Norway, Japan and parts of North America and
-Australia, thin or absent elsewhere. Freight rail is almost entirely missing
-from open real-time data; Finland is the exception here.
+Australia, thin or absent elsewhere. None of these feeds carries freight
+trains.
 
 ## Design
 
