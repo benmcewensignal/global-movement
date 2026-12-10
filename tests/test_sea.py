@@ -33,14 +33,16 @@ def test_to_records_filters_and_parses():
         feat(4, 61.0, 6.0, "aishub", heading=511),         # 511 = no heading
         {"type": "Feature", "id": 5, "geometry": None, "properties": {"mmsi": 5, "source": "aishub"}},
         feat(6, 61.0, 6.0, "station:ed25519:abc", seen=None),  # no time
+        feat(8, -88.7, 90.2, "station:ed25519:abc"),        # on the ice sheet
+        feat(10, -62.1, -58.4, "station:ed25519:abc"),      # Antarctic Peninsula: real
     ]
     recs = ow.to_records(feats, T0)
-    assert [r["mmsi"] for r in recs] == [1, 4]
+    assert [r["mmsi"] for r in recs] == [1, 4, 10]
     r = recs[0]
     assert r["seen"] == T0 - 120 and r["ship_type"] == 70 and r["true_heading"] == 88
     assert recs[1]["true_heading"] is None
     t = ow.to_table(recs)
-    assert t.schema == ow.OBS and t.num_rows == 2
+    assert t.schema == ow.OBS and t.num_rows == 3
 
 
 def test_licence_split():

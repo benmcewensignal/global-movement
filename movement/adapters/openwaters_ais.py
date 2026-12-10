@@ -47,6 +47,10 @@ REQUESTS_PER_S = 1.5
 ATTRIBUTION = ("Open Waters AIS (https://openwaters.io/ais/). Sources: BarentsWatch (NLOD 2.0), "
                "Digitraffic (CC BY 4.0), AISHub (https://www.aishub.net), volunteer receivers (ODbL).")
 
+# No ship has sailed south of the Ross Ice Shelf front (about 78.7 S); reports
+# beyond it are bad positions, such as one at 88.7 S seen in the first sweep.
+MIN_LAT = -79.0
+
 # Sources whose positions may be republished, by prefix of the record's source.
 REDISTRIBUTABLE = ("barentswatch", "digitraffic", "station:")
 EXCLUDED = ("aisstream",)  # no published reuse terms
@@ -136,7 +140,8 @@ def _ts(s: str | None):
 
 def to_records(features: list[dict], sweep_ts: int) -> list[dict]:
     """GeoJSON features -> OBS rows. Drops aisstream records, records without a
-    usable position or time, and sentinel coordinates."""
+    usable position or time, sentinel coordinates and positions on the
+    Antarctic ice sheet."""
     out = []
     for f in features:
         p = f.get("properties") or {}
@@ -148,7 +153,7 @@ def to_records(features: list[dict], sweep_ts: int) -> list[dict]:
         if len(coords) < 2:
             continue
         lon, lat = _num(coords[0]), _num(coords[1])
-        if lat is None or lon is None or not (-90 <= lat <= 90 and -180 <= lon <= 180) or (lat == 0 and lon == 0):
+        if lat is None or lon is None or not (MIN_LAT <= lat <= 90 and -180 <= lon <= 180) or (lat == 0 and lon == 0):
             continue
         mmsi = _num(p.get("mmsi") or f.get("id"), int)
         seen = _ts(p.get("seen"))
