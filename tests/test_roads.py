@@ -132,8 +132,13 @@ def test_finland():
                                    sv("KESKINOPEUS_5MIN_KIINTEA_SUUNTA1", 80.0), sv("KESKINOPEUS_5MIN_KIINTEA_SUUNTA2", 100.0),
                                    sv("OHITUKSET_60MIN_KIINTEA_SUUNTA1", 1775.0)]},
         {"id": 2, "sensorValues": [sv("OHITUKSET_5MIN_KIINTEA_SUUNTA1", 10.0)]},                     # no position
+        {"id": 3, "sensorValues": [{"name": "OHITUKSET_5MIN_LIUKUVA_SUUNTA1", "value": 300.0,
+                                    "measuredTime": "2026-12-10T16:17:36Z"}]},                      # sliding only
     ]}
-    (row,) = rs.fi_parse(data, stations)
+    stations["features"].append({"id": 3, "geometry": {"coordinates": [25.0, 61.0, 0.0]}})
+    rows = {r["site_id"]: r for r in rs.fi_parse(data, stations)}
+    assert rows["3"]["flow_veh_h"] == 300 and rows["3"]["speed_kmh"] is None
+    row = rows["1"]
     assert row["flow_veh_h"] == 2004 and row["lat"] == 60.2
     assert row["speed_kmh"] == pytest.approx((80 * 1404 + 100 * 600) / 2004)
 

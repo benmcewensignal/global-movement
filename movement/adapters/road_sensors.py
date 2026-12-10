@@ -406,11 +406,12 @@ def fi_parse(data: dict, stations: dict, source: str = "fi-digitraffic") -> list
         vals = {v["name"]: v for v in st.get("sensorValues", [])}
         flows, speeds, ends = [], [], []
         for d in ("1", "2"):
-            f = vals.get(f"OHITUKSET_5MIN_KIINTEA_SUUNTA{d}")
-            s = vals.get(f"KESKINOPEUS_5MIN_KIINTEA_SUUNTA{d}")
+            # most stations report the sliding 5-minute sensors; some only the fixed ones
+            f = vals.get(f"OHITUKSET_5MIN_LIUKUVA_SUUNTA{d}") or vals.get(f"OHITUKSET_5MIN_KIINTEA_SUUNTA{d}")
+            s = vals.get(f"KESKINOPEUS_5MIN_LIUKUVA_SUUNTA{d}") or vals.get(f"KESKINOPEUS_5MIN_KIINTEA_SUUNTA{d}")
             if f and f.get("value") is not None:
                 flows.append(f["value"])
-                ends.append(_ts(f.get("timeWindowEnd")))
+                ends.append(_ts(f.get("timeWindowEnd") or f.get("measuredTime")))
                 speeds.append(((s or {}).get("value"), f["value"]))
         ends = [e for e in ends if e]
         if not flows or not ends:
