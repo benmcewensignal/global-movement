@@ -1,0 +1,9 @@
+out/
+assets/
+run.json
+notes.md
+__pycache__/
+*.egg-info/
+build/
+.pytest_cache/
+*.parquet

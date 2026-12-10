@@ -1,0 +1,49 @@
+name: backfill-air
+
+# Ingests every day in a range. Days that already have a release are skipped,
+# so it is safe to rerun.
+
+on:
+  workflow_dispatch:
+    inputs:
+      start:
+        description: "First UTC date, YYYY-MM-DD"
+        required: true
+      end:
+        description: "Last UTC date, YYYY-MM-DD"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  dates:
+    runs-on: ubuntu-latest
+    outputs:
+      list: ${{ steps.list.outputs.list }}
+    steps:
+      - id: list
+        env:
+          START: ${{ inputs.start }}
+          END: ${{ inputs.end }}
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import datetime as dt, json, os
+          s = dt.date.fromisoformat(os.environ["START"])
+          e = dt.date.fromisoformat(os.environ["END"])
+          days = [(s + dt.timedelta(n)).isoformat() for n in range((e - s).days + 1)]
+          if not 0 < len(days) <= 62:
+              raise SystemExit("range must be 1 to 62 days")
+          print("list=" + json.dumps(days))
+          EOF
+
+  ingest:
+    needs: dates
+    strategy:
+      max-parallel: 3
+      fail-fast: false
+      matrix:
+        date: ${{ fromJson(needs.dates.outputs.list) }}
+    uses: ./.github/workflows/ingest-air.yml
+    with:
+      date: ${{ matrix.date }}

@@ -1,0 +1,60 @@
+name: ingest-air
+
+# Ingests one UTC day of adsb.lol history and stores every layer as assets on
+# a GitHub release named air-YYYY-MM-DD. Called by daily-air and backfill-air.
+
+on:
+  workflow_call:
+    inputs:
+      date:
+        description: "UTC date, YYYY-MM-DD"
+        required: true
+        type: string
+
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    env:
+      D: ${{ inputs.date }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Skip if already ingested
+        id: check
+        run: |
+          if gh release view "air-$D" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "air-$D already exists, nothing to do"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.exists != 'true'
+
+      - uses: actions/setup-python@v5
+        if: steps.check.outputs.exists != 'true'
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        if: steps.check.outputs.exists != 'true'
+        run: pip install .
+
+      - name: Ingest
+        if: steps.check.outputs.exists != 'true'
+        run: python -m movement air-day --date "$D" --out out > run.json
+
+      - name: Publish release
+        if: steps.check.outputs.exists != 'true'
+        run: |
+          mkdir -p assets
+          cp "out/tracks/air/$D.parquet"   "assets/air-$D-tracks.parquet"
+          cp "out/grid/air/$D.parquet"     "assets/air-$D-grid.parquet"
+          cp "out/coverage/air/$D.parquet" "assets/air-$D-coverage.parquet"
+          cp "out/web/air/$D.json"         "assets/air-$D-web.json"
+          cp run.json                      "assets/air-$D-run.json"
+          python -m movement.notes run.json > notes.md
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+          gh release create "air-$D" assets/* --title "Air $D" --notes-file notes.md

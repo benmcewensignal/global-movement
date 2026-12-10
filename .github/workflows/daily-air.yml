@@ -1,0 +1,40 @@
+name: daily-air
+
+# adsb.lol publishes each day's history at about 03:40 UTC the next day, so
+# yesterday is ingested at 06:17 UTC. Can also be run by hand for any date.
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+    inputs:
+      date:
+        description: "UTC date to ingest, YYYY-MM-DD, or 'yesterday'"
+        required: false
+        default: "yesterday"
+
+concurrency:
+  group: ingest-air
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      date: ${{ steps.d.outputs.date }}
+    steps:
+      - id: d
+        env:
+          IN: ${{ inputs.date || 'yesterday' }}
+        run: |
+          if [ "$IN" = "yesterday" ]; then D=$(date -u -d yesterday +%F); else D=$(date -u -d "$IN" +%F); fi
+          echo "date=$D" >> "$GITHUB_OUTPUT"
+
+  ingest:
+    needs: resolve
+    uses: ./.github/workflows/ingest-air.yml
+    with:
+      date: ${{ needs.resolve.outputs.date }}

@@ -1,0 +1,91 @@
+# global-movement
+
+One grid for movement across transport modes. Air is built first; sea, rail
+and roads plug into the same pipeline as further adapters.
+
+## What runs today: air
+
+Every day at 06:17 UTC a GitHub Action streams the previous day's
+[adsb.lol](https://adsb.lol) history (about 3.6 GB: every position the
+volunteer ADS-B network received) and publishes four layers as assets on a
+release named `air-YYYY-MM-DD`:
+
+| Layer | Contents | Size per day |
+|---|---|---|
+| `tracks` | One row per aircraft per minute: position, speed, altitude, callsign, type, operator | ~140 MB |
+| `grid` | H3 resolution 4 cells (~1,770 km²) by 5-minute bucket: aircraft-minutes, airborne, large aircraft, speed | ~17 MB |
+| `coverage` | H3 resolution 3 cells where the network saw anything that day | ~50 KB |
+| `web` | Map frames (resolution 2, 30-minute buckets) | ~0.5 MB |
+
+First day processed, 9 December 2026: 72,713 aircraft tracked, 11,161
+airborne at the 20:32 UTC peak, 4,082 at the 06:12 UTC low, network coverage
+over 14% of the Earth's surface. A full day takes about 2.5 minutes on two
+cores.
+
+## Design
+
+- **Two kinds of data, one grid.** Things with an identity (aircraft, ships,
+  trains) are kept as *tracks*. Everything is reduced to *grid* sums per H3
+  cell per time bucket, which is where modes meet. Roads, which only exist
+  as flow, will enter at the grid level.
+- **Additive measures.** The grid stores sums (aircraft-minutes, airborne
+  minutes), so cells roll up to coarser resolutions and buckets to longer
+  intervals by addition. Mean concurrent aircraft = minutes / bucket length.
+- **Coverage is explicit.** A cell missing from `coverage` is unknown, not
+  empty. Each receiver sees a few hundred kilometres, so most of
+  the open ocean is unobserved.
+- **One sample per aircraft per minute.** The first position in each minute.
+  Gaps of up to 5 minutes are interpolated and flagged (`interpolated`);
+  longer gaps, or a gap across a detected landing, are left unobserved.
+- **SI units in the spine** (metres, metres per second); adapters convert.
+- Schemas: [`movement/schema.py`](movement/schema.py).
+
+## Run it
+
+```
+pip install .
+python -m movement air-day --date 2026-12-09 --out out
+```
+
+From GitHub: Actions, then `daily-air` (one date) or `backfill-air` (a date
+range, up to 62 days). Days that already have a release are skipped.
+
+## Query it
+
+Download a day's assets from its release, then with DuckDB:
+
+```sql
+-- mean airborne aircraft per hour, worldwide
+SELECT strftime(ts, '%H') AS hour_utc, sum(moving_minutes) / 60 AS airborne
+FROM 'air-2026-12-09-grid.parquet' GROUP BY 1 ORDER BY 1;
+
+-- one aircraft's day
+SELECT ts, lat, lon, alt_m, speed_mps, callsign
+FROM 'air-2026-12-09-tracks.parquet' WHERE entity_id = 'a6d74e' ORDER BY ts;
+```
+
+## Known limits
+
+- adsb.lol is a volunteer network and strongest in North America and Europe.
+  On day one the busiest cells were around Phoenix (flight training), Los
+  Angeles, Dallas and New York. Global totals reflect where receivers are.
+- Rebroadcast sources (TIS-B, ADS-R) and MLAT positions are included and
+  labelled in `pos_source`; they are under 4% of minutes.
+- Airport ground vehicles (categories C0 to C2) are kept but never count as
+  airborne.
+
+## Data licence
+
+Data derived from adsb.lol is under the
+[Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/):
+credit adsb.lol, and share any publicly used derived database under ODbL.
+This repository is public, so its release assets are public ODbL databases.
+
+## Roadmap
+
+1. **Air** (adsb.lol history), running.
+2. **Sea**: aisstream.io live AIS. Needs a free API key stored as a repo secret.
+3. **Rail and transit**: GTFS Realtime feeds via Transitland, country by country.
+4. **Roads**: TomTom segment speeds for chosen corridors, entering as flow cells.
+5. **Derived**: baselines per cell and hour of week, anomaly flags, a
+   cross-modal freight index.
