@@ -28,6 +28,7 @@ jobs:
       - name: Probe
         run: |
           if [ "${{ inputs.set }}" = "energy" ]; then python -m movement.energy_probe probe
+          elif [ "${{ inputs.set }}" = "energy2" ]; then python -m movement.energy_probe probe 2
           else python -m movement.roads_probe probe "${{ inputs.set || '1' }}"; fi
       - name: Publish
         run: |
