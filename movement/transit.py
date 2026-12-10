@@ -31,7 +31,12 @@ TRACKS_TRANSIT = pa.schema(TRACKS_BASE + [
     pa.field("label", pa.dictionary(pa.int32(), pa.string())),
 ])
 
-GRID_TRANSIT = pa.schema(list(GRID) + [pa.field(f"{k}_minutes", pa.int32()) for k in KINDS])
+# bus_speed_*: buses under way (at least 0.5 m/s) only, a street-congestion signal: mean moving
+# bus speed = bus_speed_sum_mps / bus_speed_minutes.
+GRID_TRANSIT = pa.schema(list(GRID) + [pa.field(f"{k}_minutes", pa.int32()) for k in KINDS] + [
+    pa.field("bus_speed_sum_mps", pa.float64()),
+    pa.field("bus_speed_minutes", pa.int32()),
+])
 
 SWEEP_GRID = pa.schema([
     pa.field("sweep_ts", pa.timestamp("s", tz="UTC"), nullable=False),
@@ -43,6 +48,8 @@ SWEEP_GRID = pa.schema([
     *[pa.field(k, pa.int32(), nullable=False) for k in KINDS],
     pa.field("speed_sum_mps", pa.float64()),
     pa.field("speed_n", pa.int32()),
+    pa.field("bus_speed_sum_mps", pa.float64()),
+    pa.field("bus_moving_n", pa.int32()),
 ])
 
 
@@ -191,7 +198,9 @@ def sweep_grid(obs: pa.Table, routes: dict, feeds: dict, res: int = GRID_RES,
                count(*)::INTEGER AS vehicles,
                count(*) FILTER (WHERE speed >= {MOVING_MPS})::INTEGER AS moving,
                {per_kind},
-               sum(speed)::DOUBLE AS speed_sum_mps, count(speed)::INTEGER AS speed_n
+               sum(speed)::DOUBLE AS speed_sum_mps, count(speed)::INTEGER AS speed_n,
+               sum(speed) FILTER (WHERE k = 'bus' AND speed >= {MOVING_MPS})::DOUBLE AS bus_speed_sum_mps,
+               count(*) FILTER (WHERE k = 'bus' AND speed >= {MOVING_MPS})::INTEGER AS bus_moving_n
         FROM t GROUP BY ALL ORDER BY cell
     """, t=t)
     return out.cast(SWEEP_GRID)
@@ -213,7 +222,9 @@ def day_grid(chunks: pa.Table, bucket_min: int = BUCKET_MIN) -> pa.Table:
                sum(speed_sum_mps) * {b} / any_value(n.sweeps) AS speed_sum_mps,
                round(sum(speed_n) * {b} / any_value(n.sweeps))::INTEGER AS speed_minutes,
                max(vehicles)::INTEGER AS entities,
-               {per_kind}
+               {per_kind},
+               sum(bus_speed_sum_mps) * {b} / any_value(n.sweeps) AS bus_speed_sum_mps,
+               round(sum(bus_moving_n) * {b} / any_value(n.sweeps))::INTEGER AS bus_speed_minutes
         FROM c JOIN n USING (bucket_ts)
         GROUP BY c.bucket_ts, c.cell
         ORDER BY ts, cell

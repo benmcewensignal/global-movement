@@ -1,7 +1,7 @@
 # global-movement
 
-One grid for movement across transport modes. Air, sea and public transit
-are running; roads plug into the same pipeline as a further adapter.
+One grid for movement across transport modes: air, sea, public transit and
+roads, each collected by scheduled GitHub Actions into public releases.
 
 ## What runs today: air
 
@@ -88,6 +88,45 @@ France, the Netherlands, Norway, Japan and parts of North America and
 Australia, thin or absent elsewhere. None of these feeds carries freight
 trains.
 
+## What runs today: roads
+
+There is no open worldwide road-traffic feed; global traffic data is
+commercial and needs keys. What is open is government road sensors, so the
+road layer reads every keyless feed that answers live, every half hour (at
+:17 and :47), into releases named `road-YYYY-MM-DD`:
+
+| Source | Network | Readings |
+|---|---|---|
+| Netherlands, NDW | national roads and many urban roads | flow by lane and vehicle length, speed, 1 min |
+| Flanders, Meten in Vlaanderen | motorways | flow in five vehicle classes, speed, 1 min |
+| France, Bison Futé DIR | national roads run by the state (not the toll motorways) | flow, speed, 6 min |
+| Finland, Digitraffic TMS | national | flow and speed by direction, 5 min |
+| Norway, Statens vegvesen | national | hourly volume by length range, about an hour late |
+| Hong Kong, Transport Department | strategic and major roads | flow and speed by lane, 30 s |
+| Minneapolis-St Paul, MnDOT IRIS | freeways | flow and speed per station, 30 s |
+
+Roads enter the grid as flow cells: per H3 cell and half hour, sites
+reporting, summed flow (vehicles per hour), heavy-vehicle flow where the
+source splits by length or class, and flow-weighted speed. Summed flow
+compares a source with itself over time; across countries it reflects how
+densely each instruments its roads. Finland and Norway are published site by
+site (`sites-open`); the others only as cell sums.
+
+Germany's daily truck toll mileage index (Destatis with the Bundesbank and
+BALM: distance driven by heavy lorries paying the motorway toll, 2021 = 100,
+published weekly with a lag of five to twelve days) is refreshed daily on the
+`road-index` release.
+
+Street congestion where there are no sensors comes from buses: the transit
+grid now carries the summed speed of moving buses (`bus_speed_sum_mps`,
+`bus_speed_minutes`) per cell, so each city's bus speed can be compared with
+its own history.
+
+Tested and not used: England's WebTRIS (no key, but no recent data), Chicago's
+traffic tracker (stopped in April 2026), New York's speeds (hours late),
+Paris counters (a day late), Madrid (refuses the runner), Taiwan (times out),
+Japan's national API (answers, needs a filtered query; not built yet).
+
 ## Design
 
 - **Two kinds of data, one grid.** Things with an identity (aircraft, ships,
@@ -170,6 +209,6 @@ as aggregate counts.
 2. **Sea** (Open Waters AIS, half-hourly sweeps), running.
 3. **Rail and transit** (keyless GTFS Realtime feeds via the Transitland Atlas, half-hourly sweeps), running.
    Next: feeds that need a free key (UK Bus Open Data, Network Rail, Trafiklab, Swiss open data).
-4. **Roads**: TomTom segment speeds for chosen corridors, entering as flow cells.
+4. **Roads** (open government road sensors in seven places, Germany's truck toll index, bus speeds), running.
 5. **Derived**: baselines per cell and hour of week, anomaly flags, a
    cross-modal freight index.

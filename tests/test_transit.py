@@ -105,6 +105,20 @@ def test_route_type_resolution():
     assert transit.route_types(o, ROUTES, FEEDS) == [3, 0, 2, 3]
 
 
+def test_bus_speed_signal():
+    o = obs([
+        {"feed": "cnt1", "vehicle_id": "1", "lat": 52.0, "lon": 4.0, "route_id": "B", "speed_mps": 6.0},
+        {"feed": "cnt1", "vehicle_id": "2", "lat": 52.0, "lon": 4.0001, "route_id": "B", "speed_mps": 4.0},
+        {"feed": "cnt1", "vehicle_id": "3", "lat": 52.0, "lon": 4.0002, "route_id": "B", "speed_mps": 0.0},
+        {"feed": "open1", "vehicle_id": "4", "lat": 52.0, "lon": 4.0003, "route_id": "R1", "speed_mps": 9.0},
+    ])
+    g = transit.sweep_grid(o, ROUTES, FEEDS)
+    r = g.to_pylist()[0]
+    assert (r["bus_moving_n"], r["bus_speed_sum_mps"]) == (2, 10.0)          # tram and stopped bus excluded
+    d = transit.day_grid(g).to_pylist()[0]
+    assert d["bus_speed_minutes"] == 60 and d["bus_speed_sum_mps"] == 300.0  # mean 5 m/s
+
+
 def test_feed_default_from_dominant_kind():
     bus_only = {"routes": {str(i): 3 for i in range(19)} | {"x": 0}}      # 95% buses
     mixed = {"routes": {"a": 3, "b": 3, "c": 0, "d": 0}}
@@ -132,6 +146,7 @@ def test_public_tracks_and_grid():
     assert sum(g.column("vehicles").to_pylist()) == 3          # the unlisted feed is not counted
     big = max(g.to_pylist(), key=lambda r: r["vehicles"])
     assert (big["vehicles"], big["moving"], big["tram"], big["bus"]) == (2, 1, 1, 1)
+    assert big["bus_moving_n"] == 0 and big["bus_speed_sum_mps"] is None   # the bus there is stopped
     assert big["bucket_ts"] == dt.datetime(2026, 12, 10, 8, 0, tzinfo=dt.timezone.utc)
     d = transit.day_grid(g)
     assert d.schema == transit.GRID_TRANSIT

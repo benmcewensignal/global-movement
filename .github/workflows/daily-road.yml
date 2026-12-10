@@ -1,0 +1,93 @@
+name: daily-road
+
+# After midnight UTC: merge yesterday's road sweeps into the day's files on the
+# road-YYYY-MM-DD release, and refresh Germany's daily truck toll mileage index
+# (Destatis updates it weekly, on Thursdays) on the road-index release.
+
+on:
+  schedule:
+    - cron: "12 1 * * *"
+  workflow_dispatch:
+    inputs:
+      date:
+        description: "UTC date to merge, YYYY-MM-DD, 'yesterday' or 'none'"
+        required: false
+        default: "yesterday"
+
+concurrency:
+  group: daily-road
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  merge:
+    if: ${{ inputs.date != 'none' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      IN: ${{ inputs.date || 'yesterday' }}
+    steps:
+      - name: Retry helper
+        run: |
+          mkdir -p "$HOME/bin"
+          printf '%s\n' '#!/usr/bin/env bash' 'for i in 1 2 3 4 5; do "$@" && exit 0; echo "attempt $i failed, retrying"; sleep $((i * 15)); done; exit 1' > "$HOME/bin/retry"
+          chmod +x "$HOME/bin/retry"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install .
+
+      - name: Merge and publish
+        run: |
+          if [ "$IN" = "yesterday" ]; then D=$(date -u -d yesterday +%F); else D=$(date -u -d "$IN" +%F); fi
+          TAG="road-$D"
+          retry gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p "road-${D}T*" -D chunks
+          python -m movement road-day --date "$D" --chunks chunks --out out > run.json
+          mkdir -p assets
+          cp "out/sites/road/$D.parquet"    "assets/road-$D-sites-open.parquet"
+          cp "out/grid/road/$D.parquet"     "assets/road-$D-grid.parquet"
+          cp "out/coverage/road/$D.parquet" "assets/road-$D-coverage.parquet"
+          cp "out/web/road/$D.json"         "assets/road-$D-web.json"
+          cp run.json                       "assets/road-$D-run.json"
+          python -m movement.notes run.json > notes.md
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+          retry gh release upload "$TAG" assets/* --repo "$GITHUB_REPOSITORY" --clobber
+          retry gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "Road $D" --notes-file notes.md --prerelease=false
+
+  index:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install .
+
+      - name: German truck toll index
+        run: python -m movement road-index --out meta > index.json
+
+      - name: Publish
+        run: |
+          gh release view road-index --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create road-index --repo "$GITHUB_REPOSITORY" --prerelease \
+                 --title "Germany, daily truck toll mileage index" \
+                 --notes "Daily index (2021 = 100) of distance driven by toll-paying heavy lorries on German motorways, unadjusted and calendar- and seasonally adjusted. Source: Destatis, Deutsche Bundesbank and BALM, Datenlizenz Deutschland Namensnennung 2.0. Refreshed daily; Destatis updates weekly."
+          for i in 1 2 3; do gh release upload road-index meta/* --repo "$GITHUB_REPOSITORY" --clobber && break; sleep 15; done
+          { echo '```json'; cat index.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

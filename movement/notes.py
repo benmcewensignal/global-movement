@@ -95,10 +95,35 @@ def render_transit(run: dict) -> str:
     ])
 
 
+def render_road(run: dict) -> str:
+    names = {"nl-ndw": "Netherlands", "be-vl-miv": "Flanders", "fr-dir": "France (state-run national roads)",
+             "fi-digitraffic": "Finland", "no-vegvesen": "Norway", "hk-td": "Hong Kong",
+             "us-mn-iris": "Minneapolis-St Paul"}
+    lines = [f"**Road, {run['date']} (UTC).** Open road-sensor feeds, no keys.", "",
+             f"- Sweeps: {run['sweeps']} of 48 half-hours", ""]
+    lines.append("| Source | Sites (mean) | Flow, mean half hour (veh/h) | Peak (UTC) | Heavy share | Speed (km/h) |")
+    lines.append("|---|---|---|---|---|---|")
+    for k, v in run.get("summary", {}).items():
+        hs = f"{v['heavy_share']:.1%}" if v.get("heavy_share") is not None else "not split"
+        sp = f"{v['speed_kmh']:.0f}" if v.get("speed_kmh") is not None else "none"
+        lines.append(f"| {names.get(k, k)} | {v['sites_mean']:,.0f} | {v['flow_veh_h_mean']:,} | "
+                     f"{v.get('flow_peak_utc') or ''} | {hs} | {sp} |")
+    down = run.get("sweeps_with_source_down") or {}
+    if down:
+        lines += ["", "Sweeps where a source was down or empty: " + ", ".join(f"{names.get(k, k)} {n}"
+                                                                           for k, n in down.items())]
+    lines += ["", "Flow is the sum of vehicles per hour passing a source's measuring sites, so it compares a "
+              "source with itself over time, not countries with each other. Heavy means vehicles longer than "
+              "5.6 m (Netherlands, Norway) or MIV classes 4 and 5 (Flanders).", "",
+              "Assets: `sites-open` (Finland and Norway, one row per site per sweep), `grid` (H3 resolution 4, "
+              "half hours, every source), `coverage`, `web` (map frames), `run`. Credits are in the run file.", ""]
+    return "\n".join(lines)
+
+
 def main() -> int:
     with open(sys.argv[1]) as f:
         run = json.load(f)
-    r = {"sea": render_sea, "transit": render_transit}.get(run.get("mode"), render)
+    r = {"sea": render_sea, "transit": render_transit, "road": render_road}.get(run.get("mode"), render)
     sys.stdout.write(r(run))
     return 0
 

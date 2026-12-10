@@ -7,6 +7,7 @@ and day:
     <root>/grid/<mode>/<YYYY-MM-DD>.parquet       H3 cell x time bucket sums
     <root>/coverage/<mode>/<YYYY-MM-DD>.parquet   cells the sensors saw at all
     <root>/web/<mode>/<YYYY-MM-DD>.json           compact frames for the map
+    <root>/sites/road/<YYYY-MM-DD>.parquet        road sensor readings, one row per site per sweep
     <root>/web/air/<YYYY-MM-DD>-trips-large.json  airliner flight paths for the globe
     <root>/web/air/<YYYY-MM-DD>-trips-other.json  all other flight paths
 
@@ -22,7 +23,7 @@ import os
 
 import pyarrow as pa
 
-LAYERS = ("tracks", "grid", "coverage", "web")
+LAYERS = ("tracks", "grid", "coverage", "web", "sites")
 
 
 def parquet_options(schema: pa.Schema) -> dict:

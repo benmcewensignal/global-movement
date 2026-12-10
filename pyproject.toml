@@ -5,13 +5,14 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "global-movement"
 version = "0.1.0"
-description = "One grid for global movement: air, sea and transit, then roads."
+description = "One grid for global movement: air, sea, transit and roads."
 requires-python = ">=3.11"
 dependencies = [
   "duckdb>=1.4",
   "gtfs-realtime-bindings>=1.0",
   "h3>=4.1",
   "numpy>=1.26",
+  "openpyxl>=3.1",
   "orjson>=3.9",
   "pyarrow>=16",
   "simplification>=0.7",

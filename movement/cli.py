@@ -35,8 +35,8 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
-from movement import frames, grid, sea, store, transit, transit_routes, trips
-from movement.adapters import adsblol_history, gtfs_rt, openwaters_ais
+from movement import frames, grid, roads, sea, store, transit, transit_routes, trips
+from movement.adapters import adsblol_history, gtfs_rt, openwaters_ais, road_sensors
 
 log = logging.getLogger("movement")
 
@@ -336,6 +336,85 @@ def transit_day(args) -> dict:
     }
 
 
+def road_sweep(args) -> dict:
+    names = args.sources.split(",") if args.sources else None
+    obs, stats = road_sensors.sweep(names)
+    when = dt.datetime.strptime(stats["sweep_ts"], "%Y-%m-%dT%H:%M:%SZ")
+    stem = os.path.join(args.out, f"road-{when:%Y-%m-%dT%H%M}")
+    os.makedirs(args.out, exist_ok=True)
+    open_src = [k for k, v in road_sensors.SOURCES.items() if v["licence"] == "open"]
+    public = obs.filter(pc.is_in(obs.column("source"), pa.array(open_src)))
+    _write(public, f"{stem}-sites-open.parquet")
+    g = roads.sweep_grid(obs)
+    _write(g, f"{stem}-grid.parquet")
+    stats.update({"public_sites": public.num_rows, "grid_cells": g.num_rows})
+    with open(f"{stem}-run.json", "w") as f:
+        json.dump(stats, f, indent=1, ensure_ascii=False)
+    return stats
+
+
+def road_day(args) -> dict:
+    day = args.date
+    prefix = f"road-{day.isoformat()}T"
+    names = sorted(n for n in os.listdir(args.chunks) if n.startswith(prefix))
+    grids = [pq.read_table(os.path.join(args.chunks, n)) for n in names if n.endswith("-grid.parquet")]
+    sites = [pq.read_table(os.path.join(args.chunks, n)) for n in names if n.endswith("-sites-open.parquet")]
+    runs = []
+    for n in names:
+        if n.endswith("-run.json"):
+            with open(os.path.join(args.chunks, n)) as f:
+                runs.append(json.load(f))
+    if not grids:
+        raise SystemExit(f"no sweeps for {day} in {args.chunks}")
+    g = roads.day_grid(pa.concat_tables(grids))
+    _write(g, store.path(args.out, "grid", "road", day))
+    cov = roads.day_coverage(g, day)
+    _write(cov, store.path(args.out, "coverage", "road", day))
+    s = pa.concat_tables(sites) if sites else road_sensors.OBS.empty_table()
+    if s.num_rows:
+        s = _q_dedupe_sites(s)
+    _write(s, store.path(args.out, "sites", "road", day))
+    attribution = {}
+    for r in runs:
+        attribution.update(r.get("attribution", {}))
+    web = roads.export_road(g, cov, day, attribution)
+    with open(store.path(args.out, "web", "road", day, "json"), "w") as f:
+        json.dump(web, f, separators=(",", ":"))
+    errors: dict[str, int] = {}
+    for r in runs:
+        for k, v in r.get("sources", {}).items():
+            if v.get("error") or not v.get("sites"):
+                errors[k] = errors.get(k, 0) + 1
+    buckets = sorted({r["sweep_ts"][11:13] + (":00" if int(r["sweep_ts"][14:16]) < 30 else ":30") for r in runs})
+    return {
+        "date": day.isoformat(), "mode": "road", "sweeps": len(runs),
+        "buckets_missing": [f"{h:02d}:{m:02d}" for h in range(24) for m in (0, 30)
+                            if f"{h:02d}:{m:02d}" not in buckets],
+        "sweeps_with_source_down": errors,
+        "public_rows": s.num_rows, "grid_rows": g.num_rows, "coverage_cells": cov.num_rows,
+        "attribution": attribution, "summary": web.get("summary", {}),
+    }
+
+
+def _q_dedupe_sites(t: pa.Table) -> pa.Table:
+    """One row per source, site and measurement time."""
+    key = [f"{a}|{b}|{c}" for a, b, c in zip(t.column("source").to_pylist(), t.column("site_id").to_pylist(),
+                                             t.column("measured_ts").cast(pa.int64()).to_pylist())]
+    _, first = np.unique(np.array(key, dtype=object), return_index=True)
+    return t.take(pa.array(np.sort(first)))
+
+
+def road_index(args) -> dict:
+    t = roads.parse_de_index(road_sensors.get(roads.DE_INDEX_URL))
+    os.makedirs(args.out, exist_ok=True)
+    _write(t, os.path.join(args.out, "road-index-de-truck-toll.parquet"))
+    summ = {"series": "Germany, daily truck toll mileage index (2021 = 100)", "credit": roads.DE_INDEX_CREDIT,
+            **roads.de_index_summary(t)}
+    with open(os.path.join(args.out, "road-index-de-truck-toll.json"), "w") as f:
+        json.dump(summ, f, indent=1, ensure_ascii=False)
+    return summ
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="movement")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -398,6 +477,21 @@ def main(argv=None) -> int:
     td.add_argument("--chunks", default="chunks")
     td.add_argument("--out", default="out")
     td.set_defaults(fn=transit_day)
+
+    rs_ = sub.add_parser("road-sweep", help="one reading of every open road-sensor feed")
+    rs_.add_argument("--out", default="chunks")
+    rs_.add_argument("--sources", help="comma-separated subset, e.g. fi-digitraffic,hk-td")
+    rs_.set_defaults(fn=road_sweep)
+
+    rd = sub.add_parser("road-day", help="merge a day's road sweeps")
+    rd.add_argument("--date", type=_date, required=True)
+    rd.add_argument("--chunks", default="chunks")
+    rd.add_argument("--out", default="out")
+    rd.set_defaults(fn=road_day)
+
+    ri = sub.add_parser("road-index", help="download Germany's daily truck toll mileage index")
+    ri.add_argument("--out", default="meta")
+    ri.set_defaults(fn=road_index)
 
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
