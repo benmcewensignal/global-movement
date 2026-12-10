@@ -5,7 +5,7 @@ and roads plug into the same pipeline as further adapters.
 
 ## What runs today: air
 
-Every day at 06:17 UTC a GitHub Action streams the previous day's
+Every day at 06:17 UTC (retrying at 12:17) a GitHub Action streams the previous day's
 [adsb.lol](https://adsb.lol) history (about 3.6 GB: every position the
 volunteer ADS-B network received) and publishes four layers as assets on a
 release named `air-YYYY-MM-DD`:
