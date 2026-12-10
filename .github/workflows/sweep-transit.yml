@@ -48,10 +48,18 @@ jobs:
           RUN=$(ls chunk/*-run.json)
           D=$(basename "$RUN" | sed -E 's/^transit-([0-9]{4}-[0-9]{2}-[0-9]{2})T.*/\1/')
           TAG="transit-$D"
-          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease \
-              --title "Transit $D (sweeps in progress)" \
-              --notes "Half-hourly sweeps for $D UTC. The merged day files are added after midnight." || true
-          fi
-          gh release upload "$TAG" chunk/* --repo "$GITHUB_REPOSITORY" --clobber
+          # GitHub's API sometimes answers 503 for a minute: retry the publish.
+          publish() {
+            gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+              || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease \
+                   --title "Transit $D (sweeps in progress)" \
+                   --notes "Half-hourly sweeps for $D UTC. The merged day files are added after midnight." >/dev/null 2>&1 \
+              || true
+            gh release upload "$TAG" chunk/* --repo "$GITHUB_REPOSITORY" --clobber
+          }
+          for i in 1 2 3 4 5; do
+            publish && break
+            [ "$i" = 5 ] && exit 1
+            echo "upload failed, retrying in $((i * 15)) s"; sleep $((i * 15))
+          done
           { echo '```json'; cat summary.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

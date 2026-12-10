@@ -36,6 +36,13 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       IN: ${{ inputs.date || 'yesterday' }}
     steps:
+      - name: Retry helper
+        run: |
+          mkdir -p "$HOME/bin"
+          printf '%s\n' '#!/usr/bin/env bash' 'for i in 1 2 3 4 5; do "$@" && exit 0; echo "attempt $i failed, retrying"; sleep $((i * 15)); done; exit 1' > "$HOME/bin/retry"
+          chmod +x "$HOME/bin/retry"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
@@ -50,7 +57,7 @@ jobs:
         run: |
           if [ "$IN" = "yesterday" ]; then D=$(date -u -d yesterday +%F); else D=$(date -u -d "$IN" +%F); fi
           TAG="sea-$D"
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p "sea-${D}T*" -D chunks
+          retry gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p "sea-${D}T*" -D chunks
           python -m movement sea-day --date "$D" --chunks chunks --out out > run.json
           mkdir -p assets
           cp "out/tracks/sea/$D.parquet"   "assets/sea-$D-tracks-open.parquet"
@@ -60,8 +67,8 @@ jobs:
           cp run.json                      "assets/sea-$D-run.json"
           python -m movement.notes run.json > notes.md
           cat notes.md >> "$GITHUB_STEP_SUMMARY"
-          gh release upload "$TAG" assets/* --repo "$GITHUB_REPOSITORY" --clobber
-          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "Sea $D" --notes-file notes.md --prerelease=false
+          retry gh release upload "$TAG" assets/* --repo "$GITHUB_REPOSITORY" --clobber
+          retry gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "Sea $D" --notes-file notes.md --prerelease=false
 
   discover:
     if: ${{ github.event_name == 'schedule' || inputs.discover }}
@@ -70,6 +77,13 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
+      - name: Retry helper
+        run: |
+          mkdir -p "$HOME/bin"
+          printf '%s\n' '#!/usr/bin/env bash' 'for i in 1 2 3 4 5; do "$@" && exit 0; echo "attempt $i failed, retrying"; sleep $((i * 15)); done; exit 1' > "$HOME/bin/retry"
+          chmod +x "$HOME/bin/retry"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
@@ -89,5 +103,5 @@ jobs:
             gh release create sea-meta --repo "$GITHUB_REPOSITORY" --prerelease --title "Sea tile list" \
               --notes "The 10-degree tiles that have had vessels in the last day. Used by sweep-sea; refreshed daily by daily-sea."
           fi
-          gh release upload sea-meta meta/tiles.json --repo "$GITHUB_REPOSITORY" --clobber
+          retry gh release upload sea-meta meta/tiles.json --repo "$GITHUB_REPOSITORY" --clobber
           { echo '```json'; cat discover.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
