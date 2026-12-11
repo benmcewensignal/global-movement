@@ -218,7 +218,10 @@ def test_transit_day_end_to_end(tmp_path, monkeypatch):
                  {"feed": "cnt1", "vehicle_id": "2", "lat": 52.0, "lon": 4.0, "route_id": "B"}], ts)
         stem = chunks / f"transit-2026-12-10T08{minute:02d}"
         pq.write_table(transit.public_tracks(o, ROUTES, FEEDS), f"{stem}-tracks-open.parquet")
-        pq.write_table(transit.sweep_grid(o, ROUTES, FEEDS), f"{stem}-grid.parquet")
+        g = transit.sweep_grid(o, ROUTES, FEEDS)
+        if minute == 12:  # written before the bus-speed columns existed
+            g = g.drop_columns(["bus_speed_sum_mps", "bus_moving_n"])
+        pq.write_table(g, f"{stem}-grid.parquet")
         (chunks / f"{stem.name}-run.json").write_text(json.dumps({
             "sweep_ts": f"2026-12-10T08:{minute:02d}:00Z", "vehicles": 2, "feeds": 3, "feeds_ok": 3,
             "by_kind": {"tram": 1, "bus": 1}, "attribution": ["Open One"]}))

@@ -302,11 +302,13 @@ def transit_day(args) -> dict:
                 runs.append(json.load(f))
     if not grids:
         raise SystemExit(f"no sweeps for {day} in {args.chunks}")
-    g = transit.day_grid(pa.concat_tables(grids))
+    # Sweeps written before a column was added lack it; those values read as null.
+    g = transit.day_grid(pa.concat_tables(grids, promote_options="default"))
     _write(g, store.path(args.out, "grid", "transit", day))
     cov = transit.day_coverage(g, day)
     _write(cov, store.path(args.out, "coverage", "transit", day))
-    t = _dedupe_tracks(pa.concat_tables(tracks)) if tracks else transit.TRACKS_TRANSIT.empty_table()
+    t = (_dedupe_tracks(pa.concat_tables(tracks, promote_options="default")) if tracks
+         else transit.TRACKS_TRANSIT.empty_table())
     _write(t, store.path(args.out, "tracks", "transit", day))
     credits = sorted({a for r in runs for a in r.get("attribution", [])})
     attribution = ("Transit feeds listed in the Transitland Atlas. Open-licence feeds: " + "; ".join(credits[:40])
